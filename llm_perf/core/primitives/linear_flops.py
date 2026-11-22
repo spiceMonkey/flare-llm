@@ -38,7 +38,7 @@ from ...specs.framework_spec import FrameworkSpec
 from ...specs.model_spec import LlmModelSpec
 from ...specs.partition_spec import PartitionSpec
 from .mla_flops import mla_proj_flops_per_layer_per_device
-from .sharding_factors import D_attn, D_exp
+from .sharding_factors import D_attn, D_exp, expert_slots
 
 
 def attn_proj_flops_per_token(
@@ -98,7 +98,7 @@ def ffn_flops_per_token(
         L_moe = model.moe.n_moe_layers if model.moe.n_moe_layers else L
         L_dense = L - L_moe
         N_exp = max(1, model.moe.n_experts)
-        d_exp_moe = D_exp(partition, framework, layer_kind="moe", n_exp_cap=N_exp)
+        d_exp_moe = D_exp(partition, framework, layer_kind="moe", n_exp_cap=expert_slots(model, framework))
         k = model.moe.k_active
         I_moe = model.moe.I_moe
     else:
@@ -135,8 +135,7 @@ def moe_expert_flops_per_token(
         return 0.0
     L = model.L
     L_moe = model.moe.n_moe_layers if model.moe.n_moe_layers else L
-    N_exp = max(1, model.moe.n_experts)
-    d_exp_moe = D_exp(partition, framework, layer_kind="moe", n_exp_cap=N_exp)
+    d_exp_moe = D_exp(partition, framework, layer_kind="moe", n_exp_cap=expert_slots(model, framework))
     return (L_moe / partition.PP) * (6 * model.H * model.moe.k_active * model.moe.I_moe) / d_exp_moe
 
 

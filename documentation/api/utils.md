@@ -174,8 +174,11 @@ scale\_up\_domain\_override : int, optional
     topology.
 framework : FrameworkSpec, optional
     When its `tp_ep_layout` is "co_located", partitions are bounded by
-    the co-located replica size (PP x max(TP, EP) x SP) and TP != EP
-    shapes with both above 1 are left out. Without it the orthogonal
+    the co-located replica size (PP x max(TP, EP) x SP). With both TP
+    and EP above 1 the shapes kept are TP == EP and, under TP-attention,
+    EP a multiple of TP (attention groups of TP devices inside one
+    expert group); the rest are left out. Its redundant experts raise
+    the EP cap to the number of expert slots. Without it the orthogonal
     bounds apply, as before.
 scale\_up\_tier\_index : int, default 0
     Index into the fabric chain (`system.get_tier_chain(role)`) up to

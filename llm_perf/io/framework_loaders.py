@@ -176,6 +176,7 @@ def framework_spec_from_json_dict(cfg: Dict[str, Any]) -> FrameworkSpec:
         tp_sequence_parallel=bool(cfg.get("tp_sequence_parallel", _defaults.tp_sequence_parallel)),
         ep_a2a_fanout=int(cfg.get("ep_a2a_fanout", _defaults.ep_a2a_fanout)),
         host_per_group=bool(cfg.get("host_per_group", _defaults.host_per_group)),
+        n_redundant_experts=int(cfg.get("n_redundant_experts", _defaults.n_redundant_experts)),
         mla_mode=mla_mode,
         inc_enabled=bool(cfg.get("inc_enabled", _defaults.inc_enabled)),
         tp_algorithm_decode=tp_decode,

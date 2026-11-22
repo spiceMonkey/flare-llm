@@ -25,7 +25,7 @@ configurations. The lookup table:
 
 The co\_located rows apply only when both axes are in use (TP > 1 and EP > 1, see `overlaid`); with TP = 1 or EP = 1 the orthogonal rows apply.
 
-Dense FFN always uses D\_exp = TP regardless of tp\_ep\_layout (no EP axis to overlap). The fourth combination (co\_located + tp) models the production pattern where TP=EP overlay on the same physical GPU set (e.g., the DSr1 / NVL72 panel-(b) deployment with TP=EP=8 on 8 GPUs) and attention is head-sharded across the same group. The TP all-reduce and the MoE all-to-all both run on that shared 8-GPU set; the structural invariant `TP == EP` under co-location still holds.
+Dense FFN always uses D\_exp = TP regardless of tp\_ep\_layout (no EP axis to overlap). The fourth combination (co\_located + tp) models the production pattern where TP=EP overlay on the same physical GPU set (e.g., the DSr1 / NVL72 panel-(b) deployment with TP=EP=8 on 8 GPUs) and attention is head-sharded across the same group. The TP all-reduce and the MoE all-to-all both run on that shared 8-GPU set. Co-location needs `TP == EP`, with one exception under TP-attention: EP a multiple of TP ("grouped" co-location, EP / TP attention groups of TP devices inside one expert group of EP devices, as in the DeepSeek-V3 report's TP4 / EP32 and TP4 / EP320 units). The co\_located + tp row then reads with D\_batch = EP / TP in place of 1.
 
 Phase H: `attention_mode` and `tp_ep_layout` live on FrameworkSpec, not on PartitionSpec. Every helper here takes both `partition` (PP/TP/EP/SP) and `framework` (attention\_mode/tp\_ep\_layout). At the default (orthogonal + tp) every helper collapses to the legacy raw TP / EP / SP form.
 
@@ -40,6 +40,16 @@ With TP = 1 or EP = 1 there is nothing to overlay, and a replica under the co-lo
 True when scatter-direct MoE dispatch is in effect (decode.md §5.2).
 
 Three conditions: the stack offers it (`moe_a2a_pattern == "scatter"`), attention is DP-sharded, and every device holds whole experts, which is the overlaid layout (co-located, TP = EP > 1). Under the orthogonal layout an EP group's experts are TP-sharded, and a TP-sharded FFN needs its input on every rank of the group and a reduce after it, so the gather pattern applies whatever the flag says; with EP = 1 there is no dispatch at all. A flag that cannot take effect is not an error (stacks ship it as a capability), it just prices the gather pattern.
+
+### `tp_scatter(partition: PartitionSpec, framework: FrameworkSpec) -> bool`
+
+True when a MoE layer dispatches per-rank tokens under TP-attention.
+
+Four conditions: attention is head-sharded (`attention_mode == "tp"`) in its sequence-parallel form (`tp_sequence_parallel`: a reduce-scatter after the block leaves each TP rank with 1/G\_TP of the group's tokens), the stack dispatches per-rank token counts (`moe_a2a_pattern == "scatter"`), and every device holds whole experts (the overlaid layout). The layer then prices one all-reduce equivalent (reduce-scatter + all-gather) instead of two all-reduces, and the dispatch carries B\_g / G\_TP tokens per rank. The DP-attention counterpart is `scatter_direct`.
+
+### `expert_slots(model, framework: FrameworkSpec) -> int`
+
+Expert slots of a deployment: the model's experts plus the framework's redundant copies (`FrameworkSpec.n_redundant_experts`). 1 for a dense model. Expert weights held, the bound on EP and the touched fraction of a device's experts are counted in slots; the router still scores the model's own experts.
 
 ### `D_attn(partition: PartitionSpec, framework: FrameworkSpec) -> int`
 
@@ -104,9 +114,12 @@ Validate the combined `(partition, framework)` invariants.
 One structural invariant applies at the (partition, framework) join point. Calculator paths that consume both specs should call this once at the start of pipeline assembly.
 
 Raises ValueError on:
-- tp\_ep\_layout='co\_located' with TP != EP when both exceed 1. Co-located layouts overlay
-    TP and EP on the same physical GPUs (e.g., DSr1 NVL72 TP=EP=8 on
-    8 GPUs); asymmetric (TP, EP) on a co-located layout is not modeled.
+- tp\_ep\_layout='co\_located' with TP != EP when both exceed 1, unless
+    attention is head-sharded and EP is a multiple of TP. Co-located
+    layouts overlay TP and EP on the same physical GPUs (e.g., DSr1
+    NVL72 TP=EP=8 on 8 GPUs). Under TP-attention the EP devices may be
+    divided into EP / TP attention groups of TP devices (grouped
+    co-location); any other asymmetric (TP, EP) is not modeled.
 
 Both attention\_mode values ('tp' and 'dp') are allowed under either layout. The co\_located + tp\_attention combination models the production pattern where TP heads and EP experts both shard across the same physical GPU set — see the module docstring's four-row lookup table for the resulting D\_attn / D\_exp / D\_kv / N\_replica semantics.
 
@@ -116,8 +129,9 @@ Refuse a run the model cannot describe. Called by both calculators on entry.
 
 Raises ValueError when:
 - the (partition, framework) pair breaks `compose_check`;
-- EP exceeds the model's number of experts (1 for a dense model): the
-    expert sharding was clamped while the batch was still divided by EP;
+- EP exceeds the number of expert slots (the model's experts plus the
+    framework's redundant copies; 1 for a dense model): the expert
+    sharding was clamped while the batch was still divided by EP;
 - one replica needs more devices than the system has (the result used
     to be a throughput of zero with no error);
 and warns (UserWarning) when the context is longer than the model's stated maximum (`LlmModelSpec.max_seq_len`), which the run used to accept silently.
@@ -861,9 +875,11 @@ Walks a fabric chain innermost-first, picking each tier's contribution based on 
 
 Genuinely mixed crossbar/torus chains fall back to the crossbar-flatten bound with a `UserWarning` (explicit hybrid compositions are a follow-up).
 
-### `cost_collective(tiers: List[TierSpec], op: str, M: float, G: int, algorithm: str='ring', torus_algorithm: str='ring', inc_enabled: bool=True, align_policy: str='prefix', stride: int=1) -> float`
+### `cost_collective(tiers: List[TierSpec], op: str, M: float, G: int, algorithm: str='ring', torus_algorithm: str='ring', inc_enabled: bool=True, align_policy: str='prefix', stride: int=1, a2a_fanout: int=1) -> float`
 
 Cost a collective of group size `G` bytes `M` over `tiers`, in seconds.
+
+`a2a_fanout` (MoE all-to-all on crossbar chains only): peers a rank starts per start-up round. 1 is pairwise direct-send, one start-up per peer, and reproduces the cost exactly. A larger value prices ceil(peers / fanout) start-ups per destination class; 0 means one round. The byte term does not change (see `_a2a_fanout_cost`).
 
 Args:
 tiers: innermost-first tier list (typically `system.get_tier_chain(coll)`). op: one of "all\_reduce", "all\_gather", "moe\_a2a", "p2p". M: per-rank message size in bytes. G: collective group size (number of ranks). algorithm: "ring", "tree" or "tree\_pipelined" — software schedule on

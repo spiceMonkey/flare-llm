@@ -45,7 +45,7 @@ import math
 from ...specs.framework_spec import FrameworkSpec
 from ...specs.model_spec import LlmModelSpec
 from ...specs.partition_spec import PartitionSpec
-from .sharding_factors import D_attn, D_emb, D_exp
+from .sharding_factors import D_attn, D_emb, D_exp, expert_slots
 
 
 def _split_layers(model: LlmModelSpec) -> tuple[int, int, int, int]:
@@ -156,7 +156,7 @@ def moe_weight_bytes(
 
     L = model.L
     L_moe = model.moe.n_moe_layers if model.moe.n_moe_layers else L
-    N_exp = max(1, model.moe.n_experts)
+    N_exp = expert_slots(model, framework)   # slots: the model's experts plus redundant copies
     I_moe = model.moe.I_moe
 
     H = model.H
@@ -218,7 +218,7 @@ def moe_weight_traffic_bytes(
 
     L = model.L
     L_moe = model.moe.n_moe_layers if model.moe.n_moe_layers else L
-    N_exp = max(1, model.moe.n_experts)
+    N_exp = expert_slots(model, framework)   # slots: the model's experts plus redundant copies
     I_moe = model.moe.I_moe
     k_active = max(1, model.moe.k_active)
 

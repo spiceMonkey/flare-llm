@@ -22,8 +22,11 @@ overlap). The fourth combination (co_located + tp) models the production
 pattern where TP=EP overlay on the same physical GPU set (e.g., the DSr1 /
 NVL72 panel-(b) deployment with TP=EP=8 on 8 GPUs) and attention is
 head-sharded across the same group. The TP all-reduce and the MoE all-to-all
-both run on that shared 8-GPU set; the structural invariant `TP == EP`
-under co-location still holds.
+both run on that shared 8-GPU set. Co-location needs `TP == EP`, with one
+exception under TP-attention: EP a multiple of TP ("grouped" co-location,
+EP / TP attention groups of TP devices inside one expert group of EP
+devices, as in the DeepSeek-V3 report's TP4 / EP32 and TP4 / EP320 units).
+The co_located + tp row then reads with D_batch = EP / TP in place of 1.
 
 Phase H: `attention_mode` and `tp_ep_layout` live on FrameworkSpec, not on
 PartitionSpec. Every helper here takes both `partition` (PP/TP/EP/SP) and
@@ -79,6 +82,17 @@ def tp_scatter(partition: PartitionSpec, framework: FrameworkSpec) -> bool:
     """
     return (bool(getattr(framework, "tp_sequence_parallel", False)) and framework.moe_a2a_pattern == "scatter"
             and framework.attention_mode == "tp" and overlaid(partition, framework))
+
+
+def expert_slots(model, framework: FrameworkSpec) -> int:
+    """Expert slots of a deployment: the model's experts plus the framework's
+    redundant copies (`FrameworkSpec.n_redundant_experts`). 1 for a dense
+    model. Expert weights held, the bound on EP and the touched fraction of
+    a device's experts are counted in slots; the router still scores the
+    model's own experts."""
+    if model.moe is None:
+        return 1
+    return max(1, model.moe.n_experts) + max(0, int(getattr(framework, "n_redundant_experts", 0)))
 
 
 def D_attn(partition: PartitionSpec, framework: FrameworkSpec) -> int:
@@ -193,9 +207,12 @@ def compose_check(partition: PartitionSpec, framework: FrameworkSpec) -> None:
     at the start of pipeline assembly.
 
     Raises ValueError on:
-      - tp_ep_layout='co_located' with TP != EP when both exceed 1. Co-located layouts overlay
-        TP and EP on the same physical GPUs (e.g., DSr1 NVL72 TP=EP=8 on
-        8 GPUs); asymmetric (TP, EP) on a co-located layout is not modeled.
+      - tp_ep_layout='co_located' with TP != EP when both exceed 1, unless
+        attention is head-sharded and EP is a multiple of TP. Co-located
+        layouts overlay TP and EP on the same physical GPUs (e.g., DSr1
+        NVL72 TP=EP=8 on 8 GPUs). Under TP-attention the EP devices may be
+        divided into EP / TP attention groups of TP devices (grouped
+        co-location); any other asymmetric (TP, EP) is not modeled.
 
     Both attention_mode values ('tp' and 'dp') are allowed under either
     layout. The co_located + tp_attention combination models the production
@@ -229,8 +246,9 @@ def run_check(model, system, partition: PartitionSpec, framework: FrameworkSpec,
 
     Raises ValueError when:
       - the (partition, framework) pair breaks `compose_check`;
-      - EP exceeds the model's number of experts (1 for a dense model): the
-        expert sharding was clamped while the batch was still divided by EP;
+      - EP exceeds the number of expert slots (the model's experts plus the
+        framework's redundant copies; 1 for a dense model): the expert
+        sharding was clamped while the batch was still divided by EP;
       - one replica needs more devices than the system has (the result used
         to be a throughput of zero with no error);
     and warns (UserWarning) when the context is longer than the model's
@@ -238,11 +256,12 @@ def run_check(model, system, partition: PartitionSpec, framework: FrameworkSpec,
     silently.
     """
     compose_check(partition, framework)
-    n_exp = model.moe.n_experts if model.moe is not None else 1
+    n_exp = expert_slots(model, framework)
     if partition.EP > n_exp:
         raise ValueError(
-            f"EP={partition.EP} exceeds the {n_exp} expert(s) of {model.name}: expert parallelism places whole "
-            "experts on separate devices, so EP cannot exceed their number (and is 1 for a dense model)"
+            f"EP={partition.EP} exceeds the {n_exp} expert slot(s) of {model.name}: expert parallelism places whole "
+            "experts on separate devices, so EP cannot exceed their number (the model's experts plus the "
+            "framework's redundant copies; 1 for a dense model)"
         )
     n_rep = N_replica(partition, framework)
     if n_rep > system.num_devices:

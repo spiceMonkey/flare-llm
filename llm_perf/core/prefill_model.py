@@ -12,6 +12,7 @@ from .decode_model import _eta_TC_at_mb, _eta_beta_at_B, effective_peak_flops_TF
 from .memory_placement import resolve_placement, t_mem_from_placement
 from .primitives.sharding_factors import scatter_direct as is_scatter_direct
 from .primitives.sharding_factors import tp_scatter as is_tp_scatter
+from .primitives.sharding_factors import expert_slots
 from .primitives import (
     attn_proj_flops_per_token,
     ffn_flops_per_token,
@@ -251,8 +252,7 @@ def compute_prefill_comm(
 
     # Resolve EP group size up front so the dispatcher sees the correct radix.
     if model.moe is not None:
-        N_exp = max(1, model.moe.n_experts)
-        g_EP = min(g_EP, N_exp)
+        g_EP = min(g_EP, expert_slots(model, fw))
         k_active = model.moe.k_active
     else:
         g_EP = 1

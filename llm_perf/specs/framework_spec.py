@@ -151,6 +151,18 @@ class FrameworkSpec:
     # replica).
     host_per_group: bool = False
 
+    # Redundant experts: extra expert slots that hold copies of high-load
+    # experts (and of a shared expert routed like the others), so that the
+    # expert group can be larger than the model's expert count and every
+    # device sees about the same number of tokens. The DeepSeek-V3 report
+    # (arXiv:2412.19437, section 3.4) deploys 32 of them in its prefill unit
+    # (EP32, nine slots per device) and 64 in its decode unit (EP320, one
+    # slot per device). Slots are `n_experts + n_redundant_experts`: the
+    # expert weights held, the bound on EP and the share of a device's
+    # experts a batch touches all use the slot count, with load taken as
+    # balanced across slots. Default 0: slots are the model's experts.
+    n_redundant_experts: int = 0
+
     # MLA execution mode (attention.md §3.5). Inert when model has no
     # MLA extension (`model.mla is None`).
     #   "absorbed"     — production default. Folds W_UK / W_UV into Q / O

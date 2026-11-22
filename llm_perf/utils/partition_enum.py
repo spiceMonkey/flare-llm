@@ -111,8 +111,11 @@ def enumerate_partitions(
         topology.
     framework : FrameworkSpec, optional
         When its `tp_ep_layout` is "co_located", partitions are bounded by
-        the co-located replica size (PP x max(TP, EP) x SP) and TP != EP
-        shapes with both above 1 are left out. Without it the orthogonal
+        the co-located replica size (PP x max(TP, EP) x SP). With both TP
+        and EP above 1 the shapes kept are TP == EP and, under TP-attention,
+        EP a multiple of TP (attention groups of TP devices inside one
+        expert group); the rest are left out. Its redundant experts raise
+        the EP cap to the number of expert slots. Without it the orthogonal
         bounds apply, as before.
     scale_up_tier_index : int, default 0
         Index into the fabric chain (`system.get_tier_chain(role)`) up to
@@ -126,8 +129,11 @@ def enumerate_partitions(
     if num_devices is None:
         num_devices = system.num_devices
     # A co-located stack overlays TP and EP on the same devices: a replica
-    # is PP x max(TP, EP) x SP devices and needs TP == EP when both exceed 1.
+    # is PP x max(TP, EP) x SP devices and needs TP == EP when both exceed 1,
+    # or under TP-attention EP a multiple of TP (the same rule as
+    # `sharding_factors.compose_check`).
     co_located = framework is not None and framework.tp_ep_layout == "co_located"
+    grouped_ok = co_located and framework.attention_mode == "tp"
 
     # TP-attention shards attention by key/value head, so TP <= n_kv; a cache that is not split by head is
     # replicated instead, and TP is then limited by the query heads.
@@ -143,6 +149,8 @@ def enumerate_partitions(
         ep_max = ep_max_override
     else:
         ep_max = n_experts if n_experts is not None else 1
+        if n_experts is not None and framework is not None:
+            ep_max += max(0, int(getattr(framework, "n_redundant_experts", 0)))
 
     if scale_up_domain_override is not None:
         scale_up = scale_up_domain_override
@@ -156,12 +164,14 @@ def enumerate_partitions(
 
     tp_choices = _power_of_2_ladder(tp_max)
     ep_choices = _power_of_2_ladder(ep_max)
+    if ep_max_override is None and ep_max not in ep_choices and framework is not None and getattr(framework, "n_redundant_experts", 0) > 0:
+        ep_choices = ep_choices + [ep_max]     # one expert slot per device (e.g. 256 experts + 64 redundant = EP 320)
 
     out: List[PartitionSpec] = []
     for pp in pp_choices:
         for tp in tp_choices:
             for ep in ep_choices:
-                if co_located and tp > 1 and ep > 1 and tp != ep:
+                if co_located and tp > 1 and ep > 1 and tp != ep and not (grouped_ok and ep % tp == 0):
                     continue
                 group = max(tp, ep) if co_located else tp * ep
                 if group > scale_up:

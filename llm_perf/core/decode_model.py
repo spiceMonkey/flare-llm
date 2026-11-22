@@ -35,6 +35,7 @@ from .memory_placement import (
 )
 from .primitives.sharding_factors import scatter_direct as is_scatter_direct
 from .primitives.sharding_factors import tp_scatter as is_tp_scatter
+from .primitives.sharding_factors import expert_slots
 from .primitives import (
     attn_proj_flops_per_token,
     ffn_flops_per_token,
@@ -482,8 +483,7 @@ def compute_comm(
     n_SP = fw.n_SP_collectives
 
     if model.moe is not None:
-        N_exp = max(1, model.moe.n_experts)
-        g_EP = min(g_EP, N_exp)
+        g_EP = min(g_EP, expert_slots(model, fw))
         k = model.moe.k_active
     else:
         g_EP = 1

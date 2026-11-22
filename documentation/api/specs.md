@@ -534,6 +534,10 @@ Sourced from `decode.md §7.1, §7.2` (host overhead) and `attention.md §3.5` (
 | `kernels_per_pp_hop` | `int` | `2` |
 | `kernel_overlap_factor` | `float` | `1.0` |
 | `moe_a2a_pattern` | `str` | `'gather'` |
+| `tp_sequence_parallel` | `bool` | `False` |
+| `ep_a2a_fanout` | `int` | `1` |
+| `host_per_group` | `bool` | `False` |
+| `n_redundant_experts` | `int` | `0` |
 | `mla_mode` | `str` | `'absorbed'` |
 | `inc_enabled` | `bool` | `True` |
 | `tp_algorithm_decode` | `str` | `'ring'` |
