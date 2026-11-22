@@ -34,6 +34,7 @@ from .memory_placement import (
     weights_seconds_per_byte,
 )
 from .primitives.sharding_factors import scatter_direct as is_scatter_direct
+from .primitives.sharding_factors import tp_scatter as is_tp_scatter
 from .primitives import (
     attn_proj_flops_per_token,
     ffn_flops_per_token,
@@ -214,6 +215,11 @@ def _t_kernel_per_microbatch(
     # MoE layer (compute_comm prices none), so those layers launch none.
     if is_scatter_direct(partition, framework):
         k_moe_extra -= k_coll * n_TP_calls
+    elif is_tp_scatter(partition, framework):
+        # Sequence-parallel TP-attention with whole experts: the all-reduce
+        # after the experts does not fire (reduce-scatter + all-gather count
+        # as the one that remains).
+        k_moe_extra -= k_coll * max(0, n_TP_calls - 1)
     t_layer = layers_per_stage * k_dense * tau_us * 1e-6
     t_moe = moe_layers_per_stage * k_moe_extra * tau_us * 1e-6
     k_pp_hop = framework.kernels_per_pp_hop if partition.PP > 1 else 0
@@ -507,6 +513,7 @@ def compute_comm(
             # Nested layout: an outer axis's ranks sit a whole inner block
             # apart, which decides the fabric tier the collective runs on.
             stride=axis_stride(partition, framework, coll),
+            a2a_fanout=fw.ep_a2a_fanout if op == "moe_a2a" else 1,
         )
 
     # PP: shard-preserving hop of one microbatch × (H/D_kv) activation bytes.
@@ -538,8 +545,11 @@ def compute_comm(
     # Scatter takes effect only where it can (`sharding_factors.scatter_direct`):
     # attention has DP-sharded the batch and every device holds whole experts.
     scatter_direct = is_scatter_direct(partition, fw)
+    # Sequence-parallel TP-attention with whole experts dispatches per-rank
+    # tokens too (the reduce-scatter left B / G_TP on each rank).
+    tp_scatter = is_tp_scatter(partition, fw)
     if g_EP > 1:
-        if scatter_direct:
+        if scatter_direct or tp_scatter:
             # A rank holds whole sequences, so the one that dispatches sends at
             # least one sequence's tokens (the floor binds only below G_TP).
             msg_EP = (max(1.0, B / g_TP) if B > 0 else 0.0) * k * H * b
@@ -625,6 +635,10 @@ def compute_comm(
     if scatter_direct and L_moe > 0:
         per_moe_layer_tp = (n_TP - 1) * t_TP + t_TP_AG  # 1 AR + 1 AG under DP-attn
         t_comm_stage -= (L_moe / PP) * per_moe_layer_tp
+    elif tp_scatter and L_moe > 0 and g_TP > 1:
+        # One all-reduce equivalent (reduce-scatter after attention, all-gather
+        # before the next block) stays; the all-reduce after the experts does not fire.
+        t_comm_stage -= (L_moe / PP) * max(0, n_TP - 1) * t_TP
 
     return CommResults(
         msg_PP_bytes=msg_PP,
@@ -872,7 +886,10 @@ def compute_latency(
     # Per-step gross host work: B-independent orchestration floor
     # (c_orch · 1) plus per-sequence inner loops (c_seq · B). Both pay
     # the same overlap composition against the per-step hardware window.
-    t_step_seq = (framework.c_orch_us + framework.c_seq_us * max(1, B)) * 1e-6
+    # One serving loop per device group when the framework says so: the
+    # loop then walks the group's sequences, not the replica's.
+    B_host = group_batch(max(1, B), partition, framework) if framework.host_per_group else B
+    t_step_seq = (framework.c_orch_us + framework.c_seq_us * max(1, B_host)) * 1e-6
     rho_seq = framework.seq_overlap_factor
     t_step_base = t_stage_with_kernel * pp_traversal_factor + t_LM
     t_step_user = t_step_base + max(0.0, t_step_seq - rho_seq * t_step_base)

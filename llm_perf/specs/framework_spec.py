@@ -120,6 +120,37 @@ class FrameworkSpec:
     #               attention_mode="dp" (no-op otherwise).
     moe_a2a_pattern: str = "gather"
 
+    # Sequence-parallel form of TP-attention (Megatron-LM "sequence
+    # parallelism": the all-reduce after a tensor-parallel block is split
+    # into a reduce-scatter there and an all-gather before the next block, so
+    # between blocks each TP rank holds 1/G_TP of the group's tokens). With
+    # whole experts on every device (co-located layout) and
+    # moe_a2a_pattern="scatter", a MoE layer then dispatches each rank's own
+    # tokens and needs no all-reduce after the experts: one all-reduce
+    # equivalent (reduce-scatter + all-gather) per MoE layer instead of two,
+    # and a dispatch payload of B_g/G_TP tokens per rank. This is the
+    # "TP4 with SP" attention of the DeepSeek-V3 report (arXiv:2412.19437,
+    # section 3.4). Not the SP axis of PartitionSpec, which is ring / context
+    # parallelism. Default False: every TP-attention layer prices two
+    # all-reduces and a whole-group dispatch, as before.
+    tp_sequence_parallel: bool = False
+
+    # Peers one rank of a MoE all-to-all starts per start-up round. 1
+    # (default) is pairwise direct-send, one start-up per peer:
+    # (G_EP - 1) * alpha. A larger value models sends posted concurrently
+    # (direct point-to-point RDMA, e.g. DeepEP's low-latency kernels):
+    # ceil((G_EP - 1) / fanout) * alpha. 0 means all peers at once. The byte
+    # term is unchanged.
+    ep_a2a_fanout: int = 1
+
+    # Per-step host work per device group instead of per replica. A replica
+    # whose attention runs as D_batch independent groups (orthogonal EP
+    # groups, or the attention groups of a grouped co-located layout) may
+    # run one serving loop per group; then c_seq is paid for the group's
+    # sequences, B / D_batch, not for all B. Default False (one loop per
+    # replica).
+    host_per_group: bool = False
+
     # MLA execution mode (attention.md §3.5). Inert when model has no
     # MLA extension (`model.mla is None`).
     #   "absorbed"     — production default. Folds W_UK / W_UV into Q / O

@@ -65,6 +65,22 @@ def scatter_direct(partition: PartitionSpec, framework: FrameworkSpec) -> bool:
             and overlaid(partition, framework))
 
 
+def tp_scatter(partition: PartitionSpec, framework: FrameworkSpec) -> bool:
+    """True when a MoE layer dispatches per-rank tokens under TP-attention.
+
+    Four conditions: attention is head-sharded (`attention_mode == "tp"`) in
+    its sequence-parallel form (`tp_sequence_parallel`: a reduce-scatter after
+    the block leaves each TP rank with 1/G_TP of the group's tokens), the
+    stack dispatches per-rank token counts (`moe_a2a_pattern == "scatter"`),
+    and every device holds whole experts (the overlaid layout). The layer
+    then prices one all-reduce equivalent (reduce-scatter + all-gather)
+    instead of two all-reduces, and the dispatch carries B_g / G_TP tokens
+    per rank. The DP-attention counterpart is `scatter_direct`.
+    """
+    return (bool(getattr(framework, "tp_sequence_parallel", False)) and framework.moe_a2a_pattern == "scatter"
+            and framework.attention_mode == "tp" and overlaid(partition, framework))
+
+
 def D_attn(partition: PartitionSpec, framework: FrameworkSpec) -> int:
     """Effective per-device divisor for attention weights (Q/K/V/O).
 
@@ -128,6 +144,11 @@ def D_kv(partition: PartitionSpec, framework: FrameworkSpec) -> int:
         EP group — numerically equal to max(TP, EP) since TP == EP.
     """
     if overlaid(partition, framework):
+        # Grouped co-location (EP a multiple of TP, TP-attention): the head
+        # shard is across the TP devices of one attention group, not across
+        # the replica. With TP == EP the two are the same number.
+        if framework.attention_mode == "tp":
+            return partition.TP
         return max(partition.TP, max(1, partition.EP))
     return partition.TP
 
@@ -187,12 +208,19 @@ def compose_check(partition: PartitionSpec, framework: FrameworkSpec) -> None:
     # layout is co-located is the common case), so the rule applies only
     # when both axes are in use.
     if framework.tp_ep_layout == "co_located" and partition.TP > 1 and partition.EP > 1:
-        if partition.TP != partition.EP:
+        # Grouped co-location: EP / TP attention groups of TP devices inside
+        # one expert group of EP devices (the DeepSeek-V3 report's units:
+        # attention TP4 with DP8 / DP80, experts EP32 / EP320). Head-sharded
+        # attention only; with attention by user the group is one device and
+        # the shape is TP == EP.
+        grouped = framework.attention_mode == "tp" and partition.EP % partition.TP == 0
+        if partition.TP != partition.EP and not grouped:
             raise ValueError(
                 "compose_check: framework.tp_ep_layout='co_located' requires "
-                "partition.TP == partition.EP (TP and EP share the same "
-                f"physical GPU set in production deployments); got TP="
-                f"{partition.TP}, EP={partition.EP}"
+                "partition.TP == partition.EP, or under TP-attention EP a "
+                "multiple of TP (attention groups of TP devices inside one "
+                f"expert group of EP devices); got TP={partition.TP}, "
+                f"EP={partition.EP}, attention_mode={framework.attention_mode!r}"
             )
 
 
@@ -273,7 +301,9 @@ def D_batch(partition: PartitionSpec, framework: FrameworkSpec) -> int:
     shard is applied separately, where it always was).
     """
     if overlaid(partition, framework):
-        return 1
+        # One group when TP == EP. Grouped co-location (EP a multiple of TP)
+        # has EP / TP attention groups, each with its own sequences.
+        return max(1, max(1, partition.EP) // max(1, partition.TP))
     return max(1, partition.EP)
 
 

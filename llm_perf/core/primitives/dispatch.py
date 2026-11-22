@@ -88,8 +88,15 @@ def cost_collective(
     inc_enabled: bool = True,
     align_policy: str = "prefix",
     stride: int = 1,
+    a2a_fanout: int = 1,
 ) -> float:
     """Cost a collective of group size `G` bytes `M` over `tiers`, in seconds.
+
+    `a2a_fanout` (MoE all-to-all on crossbar chains only): peers a rank starts
+    per start-up round. 1 is pairwise direct-send, one start-up per peer, and
+    reproduces the cost exactly. A larger value prices
+    ceil(peers / fanout) start-ups per destination class; 0 means one round.
+    The byte term does not change (see `_a2a_fanout_cost`).
 
     Args:
       tiers: innermost-first tier list (typically `system.get_tier_chain(coll)`).
@@ -179,7 +186,10 @@ def cost_collective(
                 _crossbar_software_cost(tiers, op, M, G, crossed, G_pod, span, alg)
                 for alg in _software_algorithms(op)
             )
-        t_sw = _crossbar_software_cost(tiers, op, M, G, crossed, G_pod, span, algorithm)
+        if op == "moe_a2a" and a2a_fanout != 1:
+            t_sw = _a2a_fanout_cost(tiers, M, G, crossed, G_pod, span, a2a_fanout)
+        else:
+            t_sw = _crossbar_software_cost(tiers, op, M, G, crossed, G_pod, span, algorithm)
         return t_sw if t_inc is None else min(t_sw, t_inc)
 
     # Pure torus (TorusTier or k-D mesh): dispatch to torus primitives.
@@ -756,6 +766,52 @@ def _hierarchical_crossbar_cost(
     raise AssertionError(
         f"_hierarchical_crossbar_cost: unsupported op={op!r}; AR/AG/RS only"
     )
+
+
+def _a2a_fanout_cost(
+    tiers: List[TierSpec],
+    M: float,
+    G: int,
+    crossed: List[TierSpec],
+    G_pod: int,
+    span: int,
+    fanout: int,
+) -> float:
+    """Direct-send MoE all-to-all with `fanout` peers started per round.
+
+    Same bytes as `pairwise_a2a` / `_hierarchical_a2a_cost` — every peer gets
+    its M / G share, at the rate of the tier its path crosses — but the
+    start-up latency is paid per round of `fanout` concurrent sends instead
+    of per peer: ceil(peers / fanout) rounds per destination class
+    (`fanout <= 0`: one round). Reference: DeepEP's low-latency kernels
+    (github.com/deepseek-ai/DeepEP, README of 2025-03-04) report a dispatch
+    latency of 163 us at 8 ranks and 194 us at 256 ranks for the same
+    7.3 MB per rank over 400 Gb/s InfiniBand, i.e. a time set by the bytes
+    with almost no per-peer term.
+    """
+    def rounds(n: int) -> int:
+        if n <= 0:
+            return 0
+        return 1 if fanout <= 0 else -(-n // fanout)
+
+    if len(crossed) == 1:
+        alpha_us, bw_GBps, _ = _span_tiers_scaled(tiers, span)
+        bw_Bps = bw_GBps * GB_TO_BYTES
+        if bw_Bps <= 0:
+            return 0.0
+        return rounds(G - 1) * alpha_us * US_TO_SECONDS + (G - 1) / G * M / bw_Bps
+    inner, outer = crossed[0], crossed[1:]
+    G_inner = max(1, min(G_pod, G))
+    alpha_in = inner.alpha_us * inner.eta_alpha * US_TO_SECONDS
+    bw_in = inner.bw_per_port_GBps * inner.eta_beta * GB_TO_BYTES
+    alpha_out = sum(t.alpha_us * t.eta_alpha for t in outer) * US_TO_SECONDS
+    bw_out = min(t.bw_per_port_GBps * t.eta_beta for t in outer) * GB_TO_BYTES
+    n_in, n_out = max(0, G_inner - 1), max(0, G - G_inner)
+    if bw_in <= 0 or (n_out > 0 and bw_out <= 0):
+        return 0.0
+    chunk = M / G
+    return (rounds(n_in) * alpha_in + n_in * chunk / bw_in
+            + rounds(n_out) * alpha_out + (n_out * chunk / bw_out if n_out else 0.0))
 
 
 def _hierarchical_a2a_cost(

@@ -11,6 +11,7 @@ from ..utils import GB_TO_BYTES, TB_TO_FLOPS
 from .decode_model import _eta_TC_at_mb, _eta_beta_at_B, effective_peak_flops_TF
 from .memory_placement import resolve_placement, t_mem_from_placement
 from .primitives.sharding_factors import scatter_direct as is_scatter_direct
+from .primitives.sharding_factors import tp_scatter as is_tp_scatter
 from .primitives import (
     attn_proj_flops_per_token,
     ffn_flops_per_token,
@@ -279,6 +280,7 @@ def compute_prefill_comm(
             algorithm=alg, torus_algorithm=torus_alg,
             inc_enabled=inc_enabled, align_policy=align_policy,
             stride=axis_stride(partition, fw, coll),
+            a2a_fanout=fw.ep_a2a_fanout if op == "moe_a2a" else 1,
         )
 
     # PP: token-scaled activation hop. Per-rank payload uses H/D_kv (matches
@@ -318,6 +320,7 @@ def compute_prefill_comm(
     #   "gather" (default) — full per-step tokens per rank
     #   "scatter" + DP-attn — tokens / G_TP per rank (~G_TP× reduction)
     scatter_direct = is_scatter_direct(partition, fw)
+    tp_scatter = is_tp_scatter(partition, fw)     # sequence-parallel TP-attention, whole experts
     tokens_one = min(tokens, S)     # one request's tokens in this pass (a chunk, or the whole prompt)
     if g_EP > 1:
         if scatter_direct:
@@ -325,6 +328,10 @@ def compute_prefill_comm(
             # least one request's tokens of this pass (the floor binds only
             # with fewer requests than ranks).
             msg_EP = k_active * max(tokens / g_TP, min(tokens, tokens_one)) * H * b
+        elif tp_scatter:
+            # The reduce-scatter splits the group's tokens evenly over its TP
+            # ranks (tokens, not whole requests), so no whole-request floor.
+            msg_EP = k_active * (tokens / g_TP) * H * b
         else:
             msg_EP = k_active * tokens * H * b
         t_EP = _cost("EP", "moe_a2a", msg_EP, g_EP, alg=ep_algorithm)
@@ -368,6 +375,8 @@ def compute_prefill_comm(
     if scatter_direct and L_moe > 0:
         per_moe_layer_tp = (n_TP - 1) * t_TP + t_TP_AG
         t_prefill_comm -= (L_moe / PP) * per_moe_layer_tp
+    elif tp_scatter and L_moe > 0 and g_TP > 1:
+        t_prefill_comm -= (L_moe / PP) * max(0, n_TP - 1) * t_TP
 
     return PrefillCommResults(
         t_TP_prefill=t_TP,
@@ -453,6 +462,8 @@ def compute_prefill_latency(
     # MoE layer (compute_prefill_comm prices none), so it launches none.
     if is_scatter_direct(partition, fw):
         k_moe_extra -= fw.kernels_per_collective_call * n_TP_calls
+    elif is_tp_scatter(partition, fw):
+        k_moe_extra -= fw.kernels_per_collective_call * max(0, n_TP_calls - 1)
     layers_per_stage = L / PP if PP > 0 else L
     moe_layers_per_stage = L_moe_total / PP if PP > 0 else L_moe_total
     k_pp_hop = fw.kernels_per_pp_hop if PP > 1 else 0
