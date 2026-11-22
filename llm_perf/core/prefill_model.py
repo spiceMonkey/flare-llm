@@ -622,14 +622,14 @@ def compute_prefill_latency(
 
         # Dual micro-batch overlap: a device group with at least two requests
         # prefills them as two interleaved passes of half the batch, the
-        # exchanges of one behind the local work of the other (best case:
-        # max(t_local, t_comm) per pass).
+        # exchanges of one behind `microbatch_overlap_factor` of the local
+        # work of the other (at 1: max(t_local, t_comm) per pass).
         n_ov = overlap_passes(group_batch(B_pf, partition, fw), fw)
         t_batched_local, t_batched_comm = _batched_pass(B_pf / n_ov if n_ov > 1 else B_pf)
         # Same traversal as the single-request case, at the batched stage time.
         t_batched_stage = n_ov * (
             t_batched_local
-            + max(0.0, t_batched_comm - (1.0 if n_ov > 1 else rho) * t_batched_local)
+            + max(0.0, t_batched_comm - (fw.microbatch_overlap_factor if n_ov > 1 else rho) * t_batched_local)
         )
         t_prefill_batched = max(1, PP) * t_batched_stage + t_LM_prefill
     else:

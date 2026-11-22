@@ -538,6 +538,8 @@ Sourced from `decode.md §7.1, §7.2` (host overhead) and `attention.md §3.5` (
 | `ep_a2a_fanout` | `int` | `1` |
 | `host_per_group` | `bool` | `False` |
 | `n_redundant_experts` | `int` | `0` |
+| `ep_combine_bytes_per_elem` | `Optional[float]` | `None` |
+| `microbatch_overlap_factor` | `float` | `0.0` |
 | `mla_mode` | `str` | `'absorbed'` |
 | `inc_enabled` | `bool` | `True` |
 | `tp_algorithm_decode` | `str` | `'ring'` |

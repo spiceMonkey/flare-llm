@@ -162,6 +162,12 @@ Sequences one device group handles: `B / D_batch`, floored at one.
 
 Same shape as `decode_microbatch`: with fewer sequences than groups, each busy group holds one sequence and the rest are idle, so the latency of a step is that of a group batch of 1, not of a fraction.
 
+### `overlap_passes(Bg: float, framework: FrameworkSpec) -> int`
+
+Micro-batches a device group interleaves per stage pass.
+
+2 when `microbatch_overlap_factor` is above 0 and the group holds at least two sequences (`Bg`, the group's batch for the stage), else 1. With two, every per-pass quantity is evaluated at `Bg / 2` and paid twice, and the exchanges of one micro-batch run behind the local work of the other.
+
 ### `attn_rank_batch(Bg: float, partition: PartitionSpec, framework: FrameworkSpec) -> float`
 
 Sequences the busiest rank runs through attention: Bg / G\_TP floored at one under DP-attention (a rank holds whole sequences); Bg under TP-attention.

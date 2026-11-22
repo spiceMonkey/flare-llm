@@ -176,14 +176,19 @@ class FrameworkSpec:
     # Dual micro-batch overlap (DeepSeek-V3 report, arXiv:2412.19437, section
     # 3.4): a device group splits the sequences of a stage pass into two
     # micro-batches and runs them interleaved, so that the exchanges of one
-    # run while the devices work on the other. Priced as the best case of that
-    # schedule: per micro-batch max(t_local, t_comm) instead of
-    # t_local + max(0, t_comm - rho_comm * t_local), with every per-pass cost
-    # paid twice at half the batch (weights read twice, start-up of every
+    # run while the devices work on the other. The value is the fraction of
+    # the local time behind which exchanges hide:
+    #     t_stage = t_local + max(0, t_comm - factor * t_local)
+    # over the two passes together, so 1.0 is the best case of the schedule,
+    # max(t_local, t_comm), and a smaller value a schedule whose phases do not
+    # line up. Any value above 0 runs two passes, and every per-pass cost is
+    # then paid twice at half the batch (weights read twice, start-up of every
     # collective twice, kernel launches twice, Tensor Core efficiency at the
-    # half batch). Takes effect when a device group holds at least two
-    # sequences (decode) or two requests (batched prefill). Default False.
-    dual_microbatch_overlap: bool = False
+    # half batch); `comm_overlap_factor` does not enter. Takes effect when a
+    # device group holds at least two sequences (decode) or two requests
+    # (batched prefill). Neither DeepSeek paper gives a measured value.
+    # Default 0.0: one pass, `comm_overlap_factor` as before.
+    microbatch_overlap_factor: float = 0.0
 
     # MLA execution mode (attention.md §3.5). Inert when model has no
     # MLA extension (`model.mla is None`).

@@ -801,10 +801,11 @@ def compute_latency(
 
     t_comm = comm.t_comm_stage
     # Two interleaved micro-batches: the exchanges of one run while the
-    # devices work on the other, so the stage takes max(t_local, t_comm) over
-    # the totals (the best case of that schedule: the devices and the network
-    # are each busy with one micro-batch at a time).
-    rho = 1.0 if n_ov > 1 else framework.comm_overlap_factor
+    # devices work on the other. `microbatch_overlap_factor` is the fraction
+    # of the local time they hide behind; at 1 the stage takes
+    # max(t_local, t_comm) over the totals (the devices and the network are
+    # each busy with one micro-batch at a time).
+    rho = framework.microbatch_overlap_factor if n_ov > 1 else framework.comm_overlap_factor
     t_stage = t_local + max(0.0, t_comm - rho * t_local)
 
     # Per-microbatch per-stage CPU dispatch budget (decode.md §7.1).
