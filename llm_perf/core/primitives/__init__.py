@@ -96,6 +96,7 @@ from .sharding_factors import (
     G_EP,
     N_replica,
     decode_microbatch,
+    overlap_passes,
     D_batch,
     group_batch,
     attn_rank_batch,
@@ -180,6 +181,7 @@ __all__ = [
     "G_EP",
     "N_replica",
     "decode_microbatch",
+    "overlap_passes",
     "D_batch",
     "group_batch",
 ]

@@ -59,6 +59,7 @@ from .primitives import (
     G_EP,
     N_replica,
     decode_microbatch,
+    overlap_passes,
     D_batch,
     group_batch,
     attn_rank_batch,
@@ -324,6 +325,10 @@ def compute_flops(
     S = tuner.S_decode
     # Per-pass batch: the microbatch one stage processes (== B at PP = 1).
     B = decode_microbatch(tuner.B_decode, PP)
+    # Dual micro-batch overlap: the stage runs its batch as two passes of
+    # half the size; the step FLOPs below are summed over the passes.
+    n_ov = overlap_passes(group_batch(B, partition, framework), framework)
+    B = B / n_ov
 
     # Per-token FLOPs decomposed by which per-rank batch divisor applies.
     # - Attention projection (Q/K/V/O) and attention score/value: under
@@ -382,6 +387,7 @@ def compute_flops(
             + Bg * F_home_ffn_per_token
             + B * F_moe_expert_per_token
         )
+    F_step_device = n_ov * F_step_device
 
     return FlopsResults(
         F_token_device=F_token_device,
@@ -415,6 +421,10 @@ def compute_traffic(
     S = tuner.S_decode
     # Per-pass batch: the microbatch one stage processes (== B at PP = 1).
     B = decode_microbatch(tuner.B_decode, partition.PP)
+    # Dual micro-batch overlap: two passes of half the batch. The weights are
+    # read on each pass, so the stage totals below carry them twice.
+    n_ov = overlap_passes(group_batch(B, partition, framework), framework)
+    B = B / n_ov
 
     # Parameter traffic (embedding is outside the forward path by convention).
     # Dense weights: read every step. MoE: uses B-aware expectation of touched
@@ -433,7 +443,10 @@ def compute_traffic(
     T_kv_device = kv_batch(group_batch(B, partition, framework), partition, framework) * T_kv_token
 
     T_token_eff = T_theta + T_kv_token
-    # Batched step: weights loaded once, KV read per sequence in the batch.
+    # Stage totals over the passes (one pass unless dual micro-batch overlap).
+    T_theta = n_ov * T_theta
+    T_kv_device = n_ov * T_kv_device
+    # Batched step: weights loaded once per pass, KV read per sequence in the batch.
     T_step_eff = T_theta + T_kv_device
 
     return TrafficResults(
@@ -466,7 +479,11 @@ def compute_comm(
     # Collective payloads carry one microbatch (== B at PP = 1).
     # ... of the sequences this device group serves (orthogonal TP×EP
     # divides the batch across EP groups; see `D_batch`).
-    B = max(1.0, group_batch(decode_microbatch(tuner.B_decode, PP), partition, framework))
+    Bg_stage = group_batch(decode_microbatch(tuner.B_decode, PP), partition, framework)
+    # Dual micro-batch overlap: collectives carry half the group's batch and
+    # every one fires twice per stage (`t_comm_stage` is the total).
+    n_ov = overlap_passes(Bg_stage, framework)
+    B = max(1.0, Bg_stage / n_ov)
     b = model.act_bytes()       # collective payloads are activations
     b_kv = model.kv_bytes()     # except the pass-KV gather, which moves cache entries
 
@@ -556,8 +573,16 @@ def compute_comm(
         else:
             msg_EP = B * k * H * b
         t_EP = _cost("EP", "moe_a2a", msg_EP, g_EP, alg=ep_algorithm)
+        # A combine at its own width (expert outputs returned at a wider
+        # format than expert inputs are sent). `t_EP` stays the dispatch.
+        b_comb = fw.ep_combine_bytes_per_elem
+        if b_comb and b_comb != b:
+            t_EP_comb = _cost("EP", "moe_a2a", msg_EP * (b_comb / b), g_EP, alg=ep_algorithm)
+        else:
+            t_EP_comb = t_EP
     else:
         t_EP = 0.0
+        t_EP_comb = 0.0
         msg_EP = 0.0
 
     # TP: 2-pass all-reduce of B·H activation bytes
@@ -618,6 +643,9 @@ def compute_comm(
         n_EP=n_EP, t_EP=t_EP,
         t_PP=t_PP,
     )
+    # Half of a MoE layer's EP calls are combines; price them at their own width.
+    if t_EP_comb != t_EP:
+        t_comm_stage += (L_moe / PP) * (n_EP / 2.0) * (t_EP_comb - t_EP)
 
     # DP-attention adjustment (decode.md §5.3 + §5.5): one of the n_TP per-layer
     # all-reduces is the attention output AR — under attention_mode="dp",
@@ -639,6 +667,7 @@ def compute_comm(
         # One all-reduce equivalent (reduce-scatter after attention, all-gather
         # before the next block) stays; the all-reduce after the experts does not fire.
         t_comm_stage -= (L_moe / PP) * max(0, n_TP - 1) * t_TP
+    t_comm_stage = n_ov * t_comm_stage
 
     return CommResults(
         msg_PP_bytes=msg_PP,
@@ -751,14 +780,19 @@ def compute_latency(
     # Sequences one device group handles per pass (== mb unless the
     # orthogonal layout divides the batch across EP groups).
     mb_dev = group_batch(mb, partition, framework)
-    eta_TC = _eta_TC_at_mb(system.device.tensor_core_efficiency, mb_dev)
+    # Dual micro-batch overlap: the group runs `mb_dev` as two interleaved
+    # passes of half the size. `flops`, `traffic` and `comm` already carry the
+    # totals over the passes; the efficiency curves see the size of one pass.
+    n_ov = overlap_passes(mb_dev, framework)
+    mb_pass = mb_dev / n_ov
+    eta_TC = _eta_TC_at_mb(system.device.tensor_core_efficiency, mb_pass)
     t_compute_eff = t_compute / eta_TC if eta_TC > 0 else float("inf")
 
     # B-dependent HBM sustained bandwidth derate (decode.md §6.2; Phase F:
     # curve lives on DeviceSpec. Opt-in via system.device.bw_efficiency,
     # otherwise η_β(B) = 1 and t_mem is unchanged).
-    eta_beta_B = _eta_beta_at_B(system.device.bw_efficiency, mb_dev)
-    kv_mb = kv_batch(mb_dev, partition, framework)
+    eta_beta_B = _eta_beta_at_B(system.device.bw_efficiency, mb_pass)
+    kv_mb = n_ov * kv_batch(mb_pass, partition, framework)
     t_mem = t_mem_from_placement(
         placement, B=kv_mb, tiers=tiers,
         eta_beta_curve_factor=eta_beta_B,
@@ -766,7 +800,11 @@ def compute_latency(
     t_local = max(t_compute_eff, t_mem)
 
     t_comm = comm.t_comm_stage
-    rho = framework.comm_overlap_factor
+    # Two interleaved micro-batches: the exchanges of one run while the
+    # devices work on the other, so the stage takes max(t_local, t_comm) over
+    # the totals (the best case of that schedule: the devices and the network
+    # are each busy with one micro-batch at a time).
+    rho = 1.0 if n_ov > 1 else framework.comm_overlap_factor
     t_stage = t_local + max(0.0, t_comm - rho * t_local)
 
     # Per-microbatch per-stage CPU dispatch budget (decode.md §7.1).
@@ -777,7 +815,7 @@ def compute_latency(
         L_moe_total = model.moe.n_moe_layers if model.moe.n_moe_layers else model.L
     else:
         L_moe_total = 0
-    t_kernel = _t_kernel_per_microbatch(model.L, L_moe_total, tuner, framework, partition)
+    t_kernel = n_ov * _t_kernel_per_microbatch(model.L, L_moe_total, tuner, framework, partition)
     rho_kernel = framework.kernel_overlap_factor
     # Base + unhidden-overflow form (same pattern as compute/comm overlap in
     # decode.md §6.2). GPU work is the base; SW dispatch overlaps for
@@ -809,7 +847,8 @@ def compute_latency(
     B_eff = mb_dev
     F_lm = 2.0 * B_eff * model.H * V / d_emb
     # Projection weights at the weight precision; logit rows are activations.
-    T_lm_weights = (model.H * V * model.bytes_per_param) / d_emb
+    # (read once per micro-batch pass)
+    T_lm_weights = n_ov * (model.H * V * model.bytes_per_param) / d_emb
     T_lm = T_lm_weights + B_eff * V * model.act_bytes()
     t_lm_compute = F_lm / R_gpu if R_gpu > 0 else 0.0
     if len(tiers) == 1:

@@ -40,6 +40,17 @@ ATTENTION_MODE_VALUES = ("tp", "dp")
 TP_EP_LAYOUT_VALUES = ("orthogonal", "co_located")
 
 
+def _combine_width(cfg: Dict[str, Any]):
+    """`ep_combine_bytes_per_elem`: None (as wide as the dispatch) or a positive number of bytes."""
+    v = cfg.get("ep_combine_bytes_per_elem")
+    if v is None:
+        return None
+    v = float(v)
+    if v <= 0:
+        raise ValueError(f"framework configuration: 'ep_combine_bytes_per_elem' must be positive, got {v}")
+    return v
+
+
 def framework_spec_from_json_dict(cfg: Dict[str, Any]) -> FrameworkSpec:
     """
     Build FrameworkSpec from a config dict.
@@ -177,6 +188,8 @@ def framework_spec_from_json_dict(cfg: Dict[str, Any]) -> FrameworkSpec:
         ep_a2a_fanout=int(cfg.get("ep_a2a_fanout", _defaults.ep_a2a_fanout)),
         host_per_group=bool(cfg.get("host_per_group", _defaults.host_per_group)),
         n_redundant_experts=int(cfg.get("n_redundant_experts", _defaults.n_redundant_experts)),
+        ep_combine_bytes_per_elem=_combine_width(cfg),
+        dual_microbatch_overlap=bool(cfg.get("dual_microbatch_overlap", _defaults.dual_microbatch_overlap)),
         mla_mode=mla_mode,
         inc_enabled=bool(cfg.get("inc_enabled", _defaults.inc_enabled)),
         tp_algorithm_decode=tp_decode,

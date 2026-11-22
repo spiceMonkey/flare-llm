@@ -339,6 +339,17 @@ def group_batch(B: float, partition: PartitionSpec, framework: FrameworkSpec) ->
     return float(min(B, 1))
 
 
+def overlap_passes(Bg: float, framework: FrameworkSpec) -> int:
+    """Micro-batches a device group interleaves per stage pass.
+
+    2 under `dual_microbatch_overlap` when the group holds at least two
+    sequences (`Bg`, the group's batch for the stage), else 1. With two, every
+    per-pass quantity is evaluated at `Bg / 2` and paid twice, and the
+    exchanges of one micro-batch run behind the local work of the other.
+    """
+    return 2 if (bool(getattr(framework, "dual_microbatch_overlap", False)) and Bg >= 2) else 1
+
+
 def attn_rank_batch(Bg: float, partition: PartitionSpec, framework: FrameworkSpec) -> float:
     """Sequences the busiest rank runs through attention: Bg / G_TP floored at one
     under DP-attention (a rank holds whole sequences); Bg under TP-attention."""

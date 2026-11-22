@@ -37,7 +37,7 @@ from ..specs.model_spec import LlmModelSpec
 from ..specs.partition_spec import PartitionSpec
 from ..specs.system_spec import SystemSpec, TierSpec
 from ..specs.tuner_spec import TuningSpec
-from .primitives import G_EP, G_TP, axis_stride, decode_microbatch, enumerate_options, group_batch
+from .primitives import G_EP, G_TP, axis_stride, decode_microbatch, enumerate_options, group_batch, overlap_passes
 from .primitives.sharding_factors import scatter_direct
 
 
@@ -74,7 +74,9 @@ def optimize_collective_algorithms(
 
     # ─── Decode ─────────────────────────────────────────────────────────
     # Decode collectives carry one pipeline microbatch (== B_decode at PP = 1).
-    mb_decode = max(1.0, group_batch(decode_microbatch(tuner.B_decode, partition.PP), partition, framework))
+    mb_decode = group_batch(decode_microbatch(tuner.B_decode, partition.PP), partition, framework)
+    # (half the group's batch per collective under dual micro-batch overlap, as compute_comm prices it)
+    mb_decode = max(1.0, mb_decode / overlap_passes(mb_decode, framework))
     # Decode TP AR: M = mb · H · b, G = TP.
     if framework.tp_algorithm_decode == "auto":
         new_fields["tp_algorithm_decode"] = _resolve(

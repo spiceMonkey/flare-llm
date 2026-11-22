@@ -163,6 +163,28 @@ class FrameworkSpec:
     # balanced across slots. Default 0: slots are the model's experts.
     n_redundant_experts: int = 0
 
+    # Width of the MoE combine, in bytes per exchanged value, when it differs
+    # from the dispatch. The dispatch (and every other activation payload) is
+    # priced at the model's activation width; a stack that returns expert
+    # outputs at a wider format than it sends expert inputs sets this. DeepEP
+    # dispatches at 8 bits and combines at 16 (arXiv:2505.09343, section
+    # 2.3.2: "(1 Byte + 2 Bytes) x 32 x 9 x 7K"). Half of the
+    # `n_EP_collectives` calls of a MoE layer are combines. None (default):
+    # the combine is as wide as the dispatch.
+    ep_combine_bytes_per_elem: Optional[float] = None
+
+    # Dual micro-batch overlap (DeepSeek-V3 report, arXiv:2412.19437, section
+    # 3.4): a device group splits the sequences of a stage pass into two
+    # micro-batches and runs them interleaved, so that the exchanges of one
+    # run while the devices work on the other. Priced as the best case of that
+    # schedule: per micro-batch max(t_local, t_comm) instead of
+    # t_local + max(0, t_comm - rho_comm * t_local), with every per-pass cost
+    # paid twice at half the batch (weights read twice, start-up of every
+    # collective twice, kernel launches twice, Tensor Core efficiency at the
+    # half batch). Takes effect when a device group holds at least two
+    # sequences (decode) or two requests (batched prefill). Default False.
+    dual_microbatch_overlap: bool = False
+
     # MLA execution mode (attention.md §3.5). Inert when model has no
     # MLA extension (`model.mla is None`).
     #   "absorbed"     — production default. Folds W_UK / W_UV into Q / O

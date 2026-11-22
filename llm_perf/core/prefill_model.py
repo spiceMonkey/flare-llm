@@ -32,6 +32,7 @@ from .primitives import (
     G_TP,
     G_EP,
     group_batch,
+    overlap_passes,
     attn_rank_batch,
     kv_batch,
     moe_expert_flops_per_token,
@@ -335,8 +336,15 @@ def compute_prefill_comm(
         else:
             msg_EP = k_active * tokens * H * b
         t_EP = _cost("EP", "moe_a2a", msg_EP, g_EP, alg=ep_algorithm)
+        # A combine at its own width (see decode_model.compute_comm).
+        b_comb = fw.ep_combine_bytes_per_elem
+        if b_comb and b_comb != b:
+            t_EP_comb = _cost("EP", "moe_a2a", msg_EP * (b_comb / b), g_EP, alg=ep_algorithm)
+        else:
+            t_EP_comb = t_EP
     else:
         t_EP = 0.0
+        t_EP_comb = 0.0
 
     # SP: KV all-gather (token-scaled). Per-rank gathered output convention
     # (collective_cost.py §6: M = G·shard). Uses D_kv for the head/seq divisor
@@ -364,6 +372,9 @@ def compute_prefill_comm(
         n_EP=n_EP, t_EP=t_EP,
         t_PP=t_PP,
     )
+    # Half of a MoE layer's EP calls are combines; price them at their own width.
+    if t_EP_comb != t_EP:
+        t_prefill_comm += (L_moe / PP) * (n_EP / 2.0) * (t_EP_comb - t_EP)
 
     # DP-attention adjustment: replace one of the n_TP per-layer all-reduces
     # (the attention output AR) with the cheaper AG.
@@ -567,49 +578,58 @@ def compute_prefill_latency(
         F_attn_proj_pp = attn_proj_flops_per_token(model, partition, fw) * S
         F_ffn_pp = ffn_flops_per_token(model, partition, fw) * S
         F_attn_sv_pp = flops.F_prefill_device - F_attn_proj_pp - F_ffn_pp
-        #
-        # Orthogonal TP×EP additionally divides the requests across the EP
-        # device groups (`D_batch`): a group prefills its own B_pf/EP
-        # requests' attention, dense FFN and router, while the expert FFN
-        # sees every request's tokens routed to its shard.
-        Bg_pf = group_batch(B_pf, partition, fw)
-        # Requests the busiest rank prefills: Bg_pf / G_TP floored at one
-        # under DP-attention, all Bg_pf under TP-attention.
-        B_attn = attn_rank_batch(Bg_pf, partition, fw)
-        if D_batch(partition, fw) == 1:
-            F_batched_total = (
-                B_attn * F_attn_proj_pp
-                + (B_attn if dp_rank else B_pf) * F_attn_sv_pp
-                + B_pf * F_ffn_pp
+
+        def _batched_pass(B_pass):
+            """Local time and collective time of one pass over `B_pass` requests on one stage."""
+            # Orthogonal TP×EP additionally divides the requests across the EP
+            # device groups (`D_batch`): a group prefills its own B_pf/EP
+            # requests' attention, dense FFN and router, while the expert FFN
+            # sees every request's tokens routed to its shard.
+            Bg_pf = group_batch(B_pass, partition, fw)
+            # Requests the busiest rank prefills: Bg_pf / G_TP floored at one
+            # under DP-attention, all Bg_pf under TP-attention.
+            B_attn = attn_rank_batch(Bg_pf, partition, fw)
+            if D_batch(partition, fw) == 1:
+                F_batched_total = (
+                    B_attn * F_attn_proj_pp
+                    + (B_attn if dp_rank else B_pass) * F_attn_sv_pp
+                    + B_pass * F_ffn_pp
+                )
+            else:
+                F_moe_expert_pp = moe_expert_flops_per_token(model, partition, fw) * S
+                F_batched_total = (
+                    B_attn * F_attn_proj_pp
+                    + (B_attn if dp_rank else Bg_pf) * F_attn_sv_pp
+                    + Bg_pf * (F_ffn_pp - F_moe_expert_pp)
+                    + B_pass * F_moe_expert_pp
+                )
+            t_batched_compute = F_batched_total / R_gpu
+            # η_TC at the batched payload (already computed above using B_pf · S).
+            t_batched_compute_eff = t_batched_compute / eta_TC if eta_TC > 0 else float("inf")
+            # Traffic: weights loaded once + B_pf * KV writes per request
+            # (multi-tier sum; placement re-resolved at this B).
+            t_batched_mem = _t_mem(
+                traffic.T_theta_device, traffic.T_kv_write_per_request * f_dp, B=B_attn if dp_rank else Bg_pf,
             )
-        else:
-            F_moe_expert_pp = moe_expert_flops_per_token(model, partition, fw) * S
-            F_batched_total = (
-                B_attn * F_attn_proj_pp
-                + (B_attn if dp_rank else Bg_pf) * F_attn_sv_pp
-                + Bg_pf * (F_ffn_pp - F_moe_expert_pp)
-                + B_pf * F_moe_expert_pp
+            t_batched_local_gpu = max(t_batched_compute_eff, t_batched_mem)
+            # Comm scales with the batched token count (B_pf · S), not S alone:
+            # collective messages carry per-step activations whose payload grows
+            # with tokens per step. α is unchanged; β (payload/BW) grows with B_pf.
+            comm_batched = compute_prefill_comm(
+                model, system, partition, tuner, fw, tokens_per_step=Bg_pf * S,
             )
-        t_batched_compute = F_batched_total / R_gpu
-        # η_TC at the batched payload (already computed above using B_pf · S).
-        t_batched_compute_eff = t_batched_compute / eta_TC if eta_TC > 0 else float("inf")
-        # Traffic: weights loaded once + B_pf * KV writes per request
-        # (multi-tier sum; placement re-resolved at this B).
-        t_batched_mem = _t_mem(
-            traffic.T_theta_device, traffic.T_kv_write_per_request * f_dp, B=B_attn if dp_rank else Bg_pf,
-        )
-        t_batched_local_gpu = max(t_batched_compute_eff, t_batched_mem)
-        t_batched_local = _compose_SW(t_batched_local_gpu)
-        # Comm scales with the batched token count (B_pf · S), not S alone:
-        # collective messages carry per-step activations whose payload grows
-        # with tokens per step. α is unchanged; β (payload/BW) grows with B_pf.
-        comm_batched = compute_prefill_comm(
-            model, system, partition, tuner, fw, tokens_per_step=Bg_pf * S,
-        )
+            return _compose_SW(t_batched_local_gpu), comm_batched.t_prefill_comm
+
+        # Dual micro-batch overlap: a device group with at least two requests
+        # prefills them as two interleaved passes of half the batch, the
+        # exchanges of one behind the local work of the other (best case:
+        # max(t_local, t_comm) per pass).
+        n_ov = overlap_passes(group_batch(B_pf, partition, fw), fw)
+        t_batched_local, t_batched_comm = _batched_pass(B_pf / n_ov if n_ov > 1 else B_pf)
         # Same traversal as the single-request case, at the batched stage time.
-        t_batched_stage = (
+        t_batched_stage = n_ov * (
             t_batched_local
-            + max(0.0, comm_batched.t_prefill_comm - rho * t_batched_local)
+            + max(0.0, t_batched_comm - (1.0 if n_ov > 1 else rho) * t_batched_local)
         )
         t_prefill_batched = max(1, PP) * t_batched_stage + t_LM_prefill
     else:
