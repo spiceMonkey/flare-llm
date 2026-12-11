@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "flare": {
+      "command": "${FLARE_PYTHON:-python3}",
+      "args": [
+        "-c",
+        "import os, runpy, sys\nd = os.getcwd()\nwhile not os.path.isfile(os.path.join(d, 'flare_mcp', '__main__.py')):\n    up = os.path.dirname(d)\n    if up == d:\n        sys.exit('flare_mcp: start the MCP client inside the FLARE repository')\n    d = up\nsys.path[:] = [d] + [p for p in sys.path if p not in ('', os.getcwd())]\nrunpy.run_module('flare_mcp', run_name='__main__')"
+      ]
+    }
+  }
+}

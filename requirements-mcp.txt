@@ -1,0 +1,5 @@
+# The FLARE MCP server (flare_mcp/) needs the Model Context Protocol (MCP) Python SDK, pinned.
+# `llm_perf` itself needs none of this. Install into the environment that runs the server, from the repository root:
+#   python -m pip install -r requirements-mcp.txt
+# Its dependencies include compiled wheels (pydantic-core, cryptography).
+mcp==2.3.0

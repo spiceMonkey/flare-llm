@@ -18,6 +18,8 @@ This README is a navigation guide; the methodology is published as the [Decode M
 
 **API reference:** [`documentation/api/`](documentation/api/) — generated reference for the public `llm_perf` classes and functions (specs, calculators, core models, loaders, utilities).
 
+**From an AI assistant:** [`flare_mcp/`](flare_mcp/) — a Model Context Protocol (MCP) server, so Claude Code or another MCP client can run the model by calling tools; see [Using FLARE from an AI assistant](#using-flare-from-an-ai-assistant-mcp).
+
 ---
 
 ## Cluster Architecture
@@ -81,6 +83,9 @@ python benchmark/validate/dsr1_gb200_dynamo_trt.py --cut colo_tp_attn
 .
 ├── README.md
 ├── requirements.txt
+├── requirements-mcp.txt   — the MCP server's SDK, pinned (llm_perf needs none of it)
+├── .mcp.json          — registers the MCP server for Claude Code opened in this checkout
+├── flare_mcp/         — MCP server over llm_perf (tools, schemas, stdio transport)
 ├── notebooks/         — quickstart + Pareto-frontier case studies
 ├── benchmark/
 │   ├── inferenceX/    — vendored InferenceX measurement snapshot
@@ -183,6 +188,34 @@ print(f"parked in DRAM, on flash     = {[round(n) for n in e2e.warm.N_parked_by_
 ```
 
 Hot memory (GPU memory) is read on every decode step and is modeled by the decode and prefill calculators; warm memory (host DRAM, CXL) and cold storage (flash, a remote store) are read only when a cache moves, so they change time to first token (TTFT), prefill work and sessions per server, and never the decode step. Every move of a cache — a handoff between pools, a fetch, a store, a resume — is one transfer function over a path of stages: stage latencies add and the slowest stage sets the rate. The prefix hit rate and the idle fraction are inputs, not predictions, and there is no queue in the model. Unlike decode TPOT, these end-to-end results are not validated against measurement. A comparison of the model's TTFT with the public measurements of disaggregated deployments did not meet its acceptance tests, and that data itself varies by up to 3.5× between comparable runs, so read TTFT, pool sizes and session counts as what the stated assumptions imply. Derivation: [phase and memory disaggregation](https://spicemonkey.github.io/flare-llm/disaggregation.html).
+
+---
+
+## Using FLARE from an AI assistant (MCP)
+
+`flare_mcp/` is a Model Context Protocol (MCP) server: an assistant such as Claude Code, or any other MCP client, runs the model by calling tools instead of writing Python. It is a layer over the `llm_perf` API, which is unchanged and never imports it. The tools are read-only, the server speaks over stdio and reaches no network, and every answer says it is an analytical estimate and carries the configuration and the library commit it was computed with.
+
+```bash
+pip install -r requirements-mcp.txt   # the MCP Python SDK, pinned; llm_perf itself needs none of it
+```
+
+The repository's `.mcp.json` registers the server as `flare` for Claude Code opened anywhere inside the checkout; Claude Code asks once whether to enable the project's server. It starts `python3`, or the interpreter named by `FLARE_PYTHON`: point that at the environment that has the SDK, for example `export FLARE_PYTHON=$PWD/.llm_perf/bin/python` before starting Claude Code. For another client, the server is `python -m flare_mcp` with the repository root on `PYTHONPATH`:
+
+```json
+{"mcpServers": {"flare": {"command": "/path/to/python", "args": ["-m", "flare_mcp"],
+                          "env": {"PYTHONPATH": "/path/to/flare-llm"}}}}
+```
+
+| Tool | What it answers |
+|---|---|
+| `catalog` | The models, systems, serving stacks and calibration presets in the database, one row each; the other tools take these ids. |
+| `describe` | The stored JSON of one of them. |
+| `decode` | Time per output token (TPOT), tokens per second per user, per GPU and in total, memory per device and what bounds the step, for one partition, batch and context. The step's parts add up to TPOT. Speculative decoding (multi-token prediction, EAGLE, Medusa, n-gram) is an input. |
+| `prefill` | Prefill time of one request and of a batch, input tokens per second, chunked prefill. |
+| `sweep` | Every valid partition and batch: the frontier of tokens per second per user against per GPU, and the configuration with the most tokens per second per GPU inside a TPOT target. |
+| `e2e` | Time to first token (TTFT), split into scheduling, prefill, cache handoff and first decode step, for a co-located or a disaggregated deployment. |
+
+`decode`, `prefill` and `sweep` take a calibration preset: a (model, system, serving stack) setup whose constants were fitted to measured TPOT, the two setups of the [validation](#validation--predicted-vs-measured-tpot) above, read from [`benchmark/validate/calibration.json`](benchmark/validate/calibration.json) like the validators. Without one, a serving stack's framework JSON carries starting constants that are not fitted to any measurement, and the server's instructions tell the assistant so. Two prompts, `size_deployment` (the best configuration inside a TPOT target) and `explain_tpot` (where one configuration's TPOT goes), show the intended use. With the book's sources under `documentation/modeling/` (they are not in this repository), `FLARE_MCP_DOCS=1` also serves them as resources, so an assistant can quote the equation behind a number.
 
 ---
 

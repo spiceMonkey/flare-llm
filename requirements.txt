@@ -10,6 +10,8 @@
 #   numpy       - the validators under benchmark/validate/
 #   jupyter     - running notebooks/*.ipynb (provides IPython, ipykernel, nbconvert)
 #
+# The MCP server (flare_mcp/) has its own pinned requirement: requirements-mcp.txt.
+#
 # The lower bounds are the oldest releases the three notebooks and the two
 # validators were run against, on Python 3.10. matplotlib 3.6 and older fail in
 # the notebooks with current Jupyter (the inline plotting backend needs 3.7).
