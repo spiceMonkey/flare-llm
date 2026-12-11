@@ -16,7 +16,9 @@ from .primitives import (
     kv_bytes_per_seq,
     group_batch,
     kv_batch,
+    D_emb,
 )
+from .primitives.speculative import draft_plan, speculation_on
 
 
 @dataclass
@@ -59,6 +61,16 @@ def compute_memory(
         + moe_weight_bytes(model, partition, framework)
         + embedding_bytes(model, partition, resident=True)
     )
+    # Speculative decoding (decode.md §8): the drafter's weights. A drafter
+    # of `held_layers` model-equivalent layers holds that many average
+    # layers' weights; one with its own heads (Medusa) holds those heads.
+    plan = draft_plan(tuner) if speculation_on(tuner) else None
+    layers_per_stage = model.L / max(1, partition.PP)
+    if plan is not None and layers_per_stage > 0:
+        M_layer = (dense_weight_bytes(model, partition, framework)
+                   + moe_weight_bytes(model, partition, framework)) / layers_per_stage
+        M_theta_device += plan.held_layers * M_layer
+        M_theta_device += plan.held_heads * model.H * model.vocab_size * model.bytes_per_param / D_emb(partition)
 
     # Activation memory M_act_device (one-layer working set, scales with B).
     # Activations stay in registers / shared memory and are not modeled by
@@ -94,6 +106,9 @@ def compute_memory(
     # KV memory: per-sequence building block (decode.md §1.3 M_{KV,token})
     # and the device-aggregate for B resident sequences.
     M_kv_token = kv_bytes_per_seq(model, partition, framework, S)
+    if plan is not None and layers_per_stage > 0:
+        # A drafter layer attends over the context and keeps its own cache.
+        M_kv_token += plan.held_layers * M_kv_token / layers_per_stage
     B_kv = kv_batch(B, partition, framework)
     M_kv_device = B_kv * M_kv_token
 

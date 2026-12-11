@@ -1,7 +1,7 @@
 # API Reference — Specs
 
 **Author:** Yue Lu  
-**Date:** November 2026  
+**Date:** December 2026  
 
 Typed dataclass inputs. The composition is model x system x partition x tuner x framework, plus optional overhead/disagg specs for end-to-end runs.
 
@@ -490,8 +490,13 @@ Workload knobs and chip-side calibration curves. Orthogonal to:
 | `B_prefill` | `int` | `1` | number of requests batched in prefill |
 | `chunk_size` | `int` | `0` | chunked prefill C (0 = no chunking) |
 | `placement` | `MemoryPlacementSpec` | `field(default_factory=MemoryPlacementSpec)` | — |
+| `spec_method` | `str` | `'none'` | — |
 | `n_tok_draft` | `int` | `0` | — |
 | `p_accept` | `float` | `0.0` | — |
+| `spec_accept_rates` | `Optional[Tuple[float, ...]]` | `None` | — |
+| `spec_draft_layers` | `Optional[float]` | `None` | — |
+| `spec_draft_head` | `Optional[float]` | `None` | — |
+| `spec_verify_tokens` | `Optional[int]` | `None` | — |
 
 ---
 

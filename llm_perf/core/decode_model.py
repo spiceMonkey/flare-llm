@@ -280,10 +280,12 @@ class LatencyResults:
     B: int
     TPOT: float
     B_star: float
-    # Speculative-decoding extension (decode.md §8). When tuner.n_tok_draft = 0
-    # (vanilla decode, default), N_tok_per_step = 1.0 and TPOT_spec == TPOT.
-    # When speculation is enabled, t_step_user_verify is the verify-step
-    # latency (compute + comm scaled by n_tok_verify; t_mem ≈ unchanged) and
+    # Speculative decoding (decode.md §8; `core/speculative_model.py`). With
+    # speculation off (`TuningSpec.spec_method = "none"`, the default),
+    # N_tok_per_step = 1.0, t_step_user_verify == t_step_user and
+    # TPOT_spec == TPOT. With it on, t_step_user_verify is the time of one
+    # speculative step (the draft passes plus the verify pass, host work
+    # once), N_tok_per_step the expected tokens it emits, and
     # TPOT_spec = t_step_user_verify / N_tok_per_step.
     N_tok_per_step: float = 1.0
     t_step_user_verify: float = 0.0
@@ -316,8 +318,16 @@ def compute_flops(
     partition: PartitionSpec,
     tuner: TuningSpec,
     framework: FrameworkSpec,
+    q_tokens: float = 1.0,
 ) -> FlopsResults:
-    """Per-device decode FLOPs per token (and per step)."""
+    """Per-device decode FLOPs per token (and per step).
+
+    `q_tokens` is the number of query tokens each sequence carries through
+    the pass: 1 for a decode step, `n_draft + 1` for the verify pass of
+    speculative decoding (decode.md §8.3). Every term of the step is per
+    query token (a query scores the whole context once), so the step FLOPs
+    scale by `q_tokens`; the per-token fields do not.
+    """
     L = model.L
     H = model.H
     PP = partition.PP
@@ -387,7 +397,7 @@ def compute_flops(
             + Bg * F_home_ffn_per_token
             + B * F_moe_expert_per_token
         )
-    F_step_device = n_ov * F_step_device
+    F_step_device = n_ov * F_step_device * q_tokens
 
     return FlopsResults(
         F_token_device=F_token_device,
@@ -405,8 +415,15 @@ def compute_traffic(
     partition: PartitionSpec,
     tuner: TuningSpec,
     framework: FrameworkSpec,
+    q_tokens: float = 1.0,
 ) -> TrafficResults:
     """Per-stage-pass HBM traffic per device (weights + KV cache read).
+
+    `q_tokens` (query tokens per sequence; `n_draft + 1` in a speculative
+    verify pass, decode.md §8.3) enters only the touched-experts expectation:
+    each query token is routed on its own, so a pass of `B · q_tokens` tokens
+    reaches more experts. Dense weights are read once per pass and each
+    sequence's cache once per layer, whatever the number of query tokens.
 
     "Per pass" means one microbatch crossing one pipeline stage; a token
     pays this once on each of the PP stages (see `decode_microbatch`).
@@ -431,7 +448,7 @@ def compute_traffic(
     # experts (only the routed-to experts contribute to per-step HBM traffic).
     T_theta = (
         dense_weight_bytes(model, partition, framework)
-        + moe_weight_traffic_bytes(model, partition, framework, B)
+        + moe_weight_traffic_bytes(model, partition, framework, B * q_tokens)
     )
     # KV read traffic for one sequence of S context tokens (per-token / per-sequence,
     # per-device — decode.md §2.3 T_{KV,token}).
@@ -468,8 +485,17 @@ def compute_comm(
     partition: PartitionSpec,
     tuner: TuningSpec,
     framework: FrameworkSpec,
+    q_tokens: float = 1.0,
 ) -> CommResults:
-    """Per-stage decode communication time (seconds)."""
+    """Per-stage decode communication time (seconds).
+
+    `q_tokens` (query tokens per sequence; `n_draft + 1` in a speculative
+    verify pass, decode.md §8.3) multiplies every activation payload: the
+    PP hop, the TP collectives, the MoE dispatch and combine, and the pass-Q
+    SP round trip. Each collective still fires once per layer, so its
+    start-up cost is paid once. The pass-KV gather moves cache entries and
+    does not change.
+    """
     H = model.H
     H_kv = model.H_kv()
     L = model.L
@@ -544,7 +570,7 @@ def compute_comm(
     # `assign_tier_per_axis` resolves the right tier per partition.
     d_kv = D_kv(partition, framework)
     if PP > 1:
-        msg_PP = B * (H / d_kv) * b
+        msg_PP = B * q_tokens * (H / d_kv) * b
         pp_tier_idx = assign_tier_per_axis(partition, framework, system, role="PP")["PP"]
         pp_tier = tier_at(system, "PP", pp_tier_idx)
         bw_Bps = pp_tier.bw_per_port_GBps * 1e9
@@ -569,9 +595,9 @@ def compute_comm(
         if scatter_direct or tp_scatter:
             # A rank holds whole sequences, so the one that dispatches sends at
             # least one sequence's tokens (the floor binds only below G_TP).
-            msg_EP = (max(1.0, B / g_TP) if B > 0 else 0.0) * k * H * b
+            msg_EP = (max(1.0, B / g_TP) if B > 0 else 0.0) * q_tokens * k * H * b
         else:
-            msg_EP = B * k * H * b
+            msg_EP = B * q_tokens * k * H * b
         t_EP = _cost("EP", "moe_a2a", msg_EP, g_EP, alg=ep_algorithm)
         # A combine at its own width (expert outputs returned at a wider
         # format than expert inputs are sent). `t_EP` stays the dispatch.
@@ -587,7 +613,7 @@ def compute_comm(
 
     # TP: 2-pass all-reduce of B·H activation bytes
     if g_TP > 1:
-        msg_TP = B * H * b
+        msg_TP = B * q_tokens * H * b
         t_TP = _cost("TP", "all_reduce", msg_TP, g_TP, alg=tp_algorithm)
     else:
         t_TP = 0.0
@@ -625,7 +651,7 @@ def compute_comm(
                 msg_SP = B * model.attn_tokens(S) * (2 * H_kv / d_kv) * b_kv
             t_SP = _cost("SP", "all_gather", msg_SP, SP)
         else:
-            msg_SP = B * (H / d_kv) * b
+            msg_SP = B * q_tokens * (H / d_kv) * b
             t_SP = _cost("SP", "all_reduce", msg_SP, SP)
     else:
         t_SP = 0.0
@@ -695,8 +721,18 @@ def compute_latency(
     flops: FlopsResults,
     traffic: TrafficResults,
     comm: CommResults,
+    q_tokens: float = 1.0,
 ) -> LatencyResults:
     """Per-token latency and throughput (seconds, tokens/s).
+
+    `q_tokens` is the number of query tokens per sequence in the pass (1 for
+    decode; `n_draft + 1` for a speculative verify pass, decode.md §8.3).
+    `flops`, `traffic` and `comm` must have been computed with the same value.
+    Here it sets the row count at which the Tensor Core efficiency curve is
+    read (a GEMM's rows are tokens, not sequences) and the LM head's compute
+    and logit rows. Speculative decoding itself is composed in
+    `core/speculative_model.py`; this function returns the plain step, with
+    `N_tok_per_step = 1` and `TPOT_spec = TPOT`.
 
     The per-stage roofline gives the cost of one pipeline stage processing
     one microbatch of `mb = decode_microbatch(B, PP)` sequences. A token is
@@ -785,7 +821,7 @@ def compute_latency(
     # totals over the passes; the efficiency curves see the size of one pass.
     n_ov = overlap_passes(mb_dev, framework)
     mb_pass = mb_dev / n_ov
-    eta_TC = _eta_TC_at_mb(system.device.tensor_core_efficiency, mb_pass)
+    eta_TC = _eta_TC_at_mb(system.device.tensor_core_efficiency, mb_pass * q_tokens)
     t_compute_eff = t_compute / eta_TC if eta_TC > 0 else float("inf")
 
     # B-dependent HBM sustained bandwidth derate (decode.md §6.2; Phase F:
@@ -845,7 +881,7 @@ def compute_latency(
     # tp_ep_layout/attention_mode configurations (notation.md §1).
     V = model.vocab_size
     d_emb = D_emb(partition)
-    B_eff = mb_dev
+    B_eff = mb_dev * q_tokens
     F_lm = 2.0 * B_eff * model.H * V / d_emb
     # Projection weights at the weight precision; logit rows are activations.
     # (read once per micro-batch pass)
@@ -976,51 +1012,13 @@ def compute_latency(
     denom = F_slope * BW_top - T_kv_slope * R_gpu
     B_star = (pp_traversal_factor * traffic.T_theta * R_gpu / denom) if denom > 0 else float("inf")
 
-    # Speculative-decoding extension (decode.md §8). Compose verify-step
-    # quantities by scaling compute and comm payloads by n_tok_verify;
-    # weight traffic and KV traffic stay invariant (decode.md §8.3). When
-    # n_tok_draft = 0, the verify quantities reduce to the vanilla ones.
-    n_tok_draft = max(0, tuner.n_tok_draft)
-    p_accept = max(0.0, min(1.0, tuner.p_accept))
-    n_tok_verify = n_tok_draft + 1
-    if n_tok_draft > 0 and p_accept > 0.0:
-        # Truncated geometric expected accepted draft tokens (Leviathan eq. 5):
-        #   E[N_accept] = Σ_{d=1..n_draft} p^d = p(1 - p^n_draft) / (1 - p)
-        # plus 1 for the always-accepted target prediction.
-        if p_accept < 1.0:
-            E_accept = p_accept * (1.0 - p_accept ** n_tok_draft) / (1.0 - p_accept)
-        else:
-            E_accept = float(n_tok_draft)
-        N_tok_per_step = 1.0 + E_accept
-    else:
-        N_tok_per_step = 1.0
-
-    if n_tok_verify > 1:
-        # Verify-step roofline: compute scales by n_tok_verify, memory
-        # invariant (FlashAttention batched-Q assumption; decode.md §8.3).
-        t_compute_verify_eff = t_compute_eff * n_tok_verify
-        t_local_verify = max(t_compute_verify_eff, t_mem)
-        # Communication payload scales linearly with n_tok_verify; α-side
-        # startup terms are unchanged. The §5.5 cost is dominated by the
-        # β-side at production batch sizes, so this scaling captures the
-        # leading-order effect.
-        t_comm_verify = t_comm * n_tok_verify
-        t_stage_verify = t_local_verify + max(0.0, t_comm_verify - rho * t_local_verify)
-        t_stage_with_kernel_verify = t_stage_verify + max(0.0, t_kernel - rho_kernel * t_stage_verify)
-        # LM head: compute scales by n_tok_verify (one logits projection
-        # per query token), memory invariant. Per decode.md §8.3 this is
-        # max(...) of the two — at typical FP4 vocab sizes the LM head
-        # often stays memory-bound through small B even under speculation.
-        t_lm_compute_verify = t_lm_compute * n_tok_verify
-        t_LM_verify = max(t_lm_compute_verify, t_lm_mem)
-        # t_step_seq fires once per verify step too; apply the same overlap
-        # gate against the verify-step hardware window.
-        t_step_base_verify = t_stage_with_kernel_verify * pp_traversal_factor + t_LM_verify
-        t_step_user_verify = t_step_base_verify + max(0.0, t_step_seq - rho_seq * t_step_base_verify)
-        TPOT_spec = t_step_user_verify / N_tok_per_step
-    else:
-        t_step_user_verify = t_step_user
-        TPOT_spec = TPOT
+    # Speculative decoding (decode.md §8) is composed on top of this step by
+    # `core/speculative_model.compute_speculative`, which calls the step
+    # functions again with `q_tokens = n_draft + 1` for the verify pass and
+    # adds the draft passes. The plain step reports one token per step.
+    N_tok_per_step = 1.0
+    t_step_user_verify = t_step_user
+    TPOT_spec = TPOT
 
     return LatencyResults(
         t_compute=t_compute,

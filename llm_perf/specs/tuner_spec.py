@@ -1,5 +1,5 @@
 from dataclasses import dataclass, field
-from typing import Optional
+from typing import Optional, Tuple
 
 
 @dataclass
@@ -83,16 +83,45 @@ class TuningSpec:
     # weights to "lpddr5" to free SRAM for larger batch / context).
     placement: MemoryPlacementSpec = field(default_factory=MemoryPlacementSpec)
 
-    # ── Speculative decoding (decode.md §8) ────────────────────────────
-    # n_tok_draft = 0 disables speculation (vanilla decode, default).
-    # n_tok_draft > 0 enables a Multi-Token Prediction (MTP) / EAGLE / Medusa
-    # style verify pass that processes n_tok_verify = n_tok_draft + 1 tokens
-    # per sequence per step and emits N_tok_per_step accepted tokens on
-    # average. p_accept is the per-token draft acceptance probability ∈ [0,1].
-    # Both must be set non-trivially for speculation to take effect; the
-    # latency model derives N_tok_per_step from the truncated geometric
-    # acceptance distribution (decode.md §8.2) and TPOT_spec from the
-    # verify-step roofline (decode.md §8.3, §9.4).
+    # ── Speculative decoding (decode.md §8; core/speculative_model.py) ──
+    # A drafter proposes `n_tok_draft` tokens per sequence, the model checks
+    # them in one verify pass over `n_tok_draft + 1` query tokens, and keeps
+    # the drafted tokens up to the first rejection plus one of its own.
+    #
+    # spec_method — the on / off switch and the drafter:
+    #   "none"   off (default); n_tok_draft and p_accept are ignored.
+    #   "mtp"    multi-token-prediction module shipped with the model
+    #            (DeepSeek-V3 / R1, GLM-5, Qwen3.5): one model-shaped layer
+    #            plus the shared output head, run once per drafted token.
+    #   "eagle"  a separately trained one-layer drafter on the model's
+    #            hidden states: the same cost shape as "mtp".
+    #   "medusa" extra output heads that draft every position in one pass:
+    #            no layer, one head per drafted token.
+    #   "ngram"  drafts looked up in the prompt or the output so far: no
+    #            model work.
+    # The methods differ only in the draft cost; the verify pass and the
+    # acceptance model are the same for all of them.
+    # n_tok_draft — drafted tokens per step (>= 1 when speculation is on).
+    # p_accept — probability that a drafted token is accepted, given that
+    #            the tokens before it were (in [0, 1]; workload dependent),
+    #            the same at every depth.
+    # spec_accept_rates — the same probability per depth (draft 1, 2, ...);
+    #            overrides p_accept, and a list shorter than the chain repeats
+    #            its last value. Acceptance usually falls with depth;
+    #            `accept_rates_from_lengths` converts a measured
+    #            acceptance-length curve into this list.
+    # Optional overrides of the method's draft cost:
+    # spec_draft_layers — model-equivalent layers per draft pass.
+    # spec_draft_head — output-head passes per drafted token, as a fraction
+    #            of the model's output head (below 1 for a drafter with a
+    #            reduced vocabulary).
+    # spec_verify_tokens — query tokens per sequence in the verify pass when
+    #            drafts form a tree (default n_tok_draft + 1, a chain).
+    spec_method: str = "none"
     n_tok_draft: int = 0
     p_accept: float = 0.0
+    spec_accept_rates: Optional[Tuple[float, ...]] = None
+    spec_draft_layers: Optional[float] = None
+    spec_draft_head: Optional[float] = None
+    spec_verify_tokens: Optional[int] = None
 

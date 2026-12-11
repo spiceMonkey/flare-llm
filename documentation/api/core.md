@@ -1,7 +1,7 @@
 # API Reference — Core
 
 **Author:** Yue Lu  
-**Date:** November 2026  
+**Date:** December 2026  
 
 Pure analytical model functions. Each takes (model, system, partition, tuner, framework) and returns a results dataclass; no global state.
 
@@ -129,25 +129,35 @@ Examples on GB200 NVL72 (peak\_FP16 = 2250 TF/GPU, peak\_flops\_eta = 1.0):
 
 A device whose published peaks do not follow that rule carries them in `DeviceSpec.peak_flops_TF_by_precision` (bytes per parameter → TFLOPs), which then replaces the byte-ratio rule. d-Matrix Corsair is the case in the database: its vendor figures quadruple per halving of precision (75 / 300 / 1200 TFLOPs per chiplet at 16 / 8 / 4 bits), so the linear rule would under-state its 4-bit peak by 2× and over-state its 16-bit peak by 2×. An exact key is used as is; a precision between two keys is interpolated geometrically; one outside the table is byte-ratio scaled from the nearest key.
 
-### `compute_flops(model: LlmModelSpec, partition: PartitionSpec, tuner: TuningSpec, framework: FrameworkSpec) -> FlopsResults`
+### `compute_flops(model: LlmModelSpec, partition: PartitionSpec, tuner: TuningSpec, framework: FrameworkSpec, q_tokens: float=1.0) -> FlopsResults`
 
 Per-device decode FLOPs per token (and per step).
 
-### `compute_traffic(model: LlmModelSpec, partition: PartitionSpec, tuner: TuningSpec, framework: FrameworkSpec) -> TrafficResults`
+`q_tokens` is the number of query tokens each sequence carries through the pass: 1 for a decode step, `n_draft + 1` for the verify pass of speculative decoding (decode.md §8.3). Every term of the step is per query token (a query scores the whole context once), so the step FLOPs scale by `q_tokens`; the per-token fields do not.
+
+### `compute_traffic(model: LlmModelSpec, partition: PartitionSpec, tuner: TuningSpec, framework: FrameworkSpec, q_tokens: float=1.0) -> TrafficResults`
 
 Per-stage-pass HBM traffic per device (weights + KV cache read).
+
+`q_tokens` (query tokens per sequence; `n_draft + 1` in a speculative
+verify pass, decode.md §8.3) enters only the touched-experts expectation:
+each query token is routed on its own, so a pass of `B · q_tokens` tokens reaches more experts. Dense weights are read once per pass and each sequence's cache once per layer, whatever the number of query tokens.
 
 "Per pass" means one microbatch crossing one pipeline stage; a token pays this once on each of the PP stages (see `decode_microbatch`).
 
 Dense weights (attention, dense-FFN) are read every step → traffic equals footprint. MoE expert weights are read only for the experts the current batch actually touches → traffic uses an expectation- of-touched-experts correction that converges to the footprint at large B. See `core/primitives/weight_quantities.py` for the formula and the uniform-routing assumption.
 
-### `compute_comm(model: LlmModelSpec, system: SystemSpec, partition: PartitionSpec, tuner: TuningSpec, framework: FrameworkSpec) -> CommResults`
+### `compute_comm(model: LlmModelSpec, system: SystemSpec, partition: PartitionSpec, tuner: TuningSpec, framework: FrameworkSpec, q_tokens: float=1.0) -> CommResults`
 
 Per-stage decode communication time (seconds).
 
-### `compute_latency(model: LlmModelSpec, system: SystemSpec, partition: PartitionSpec, tuner: TuningSpec, framework: FrameworkSpec, flops: FlopsResults, traffic: TrafficResults, comm: CommResults) -> LatencyResults`
+`q_tokens` (query tokens per sequence; `n_draft + 1` in a speculative verify pass, decode.md §8.3) multiplies every activation payload: the PP hop, the TP collectives, the MoE dispatch and combine, and the pass-Q SP round trip. Each collective still fires once per layer, so its start-up cost is paid once. The pass-KV gather moves cache entries and does not change.
+
+### `compute_latency(model: LlmModelSpec, system: SystemSpec, partition: PartitionSpec, tuner: TuningSpec, framework: FrameworkSpec, flops: FlopsResults, traffic: TrafficResults, comm: CommResults, q_tokens: float=1.0) -> LatencyResults`
 
 Per-token latency and throughput (seconds, tokens/s).
+
+`q_tokens` is the number of query tokens per sequence in the pass (1 for decode; `n_draft + 1` for a speculative verify pass, decode.md §8.3). `flops`, `traffic` and `comm` must have been computed with the same value. Here it sets the row count at which the Tensor Core efficiency curve is read (a GEMM's rows are tokens, not sequences) and the LM head's compute and logit rows. Speculative decoding itself is composed in `core/speculative_model.py`; this function returns the plain step, with `N_tok_per_step = 1` and `TPOT_spec = TPOT`.
 
 The per-stage roofline gives the cost of one pipeline stage processing one microbatch of `mb = decode_microbatch(B, PP)` sequences. A token is not produced until its microbatch has crossed all PP stages and the LM
 head, so the inter-token time is the traversal sum, not one stage:
@@ -808,5 +818,58 @@ Size a prefill pool and a decode pool for one prompt / output shape.
 `t_prefill` is the time one prefill replica takes for a batch of `B_prefill` prompts; `TPOT` is the user-observed time per output token of a decode replica running `B_decode` sequences. `mu_prefill_cap` is a
 second limit on a prefill replica's request rate that is not GPU work:
 under prefix reuse, the requests per second whose cached prefixes the replica's fetch path can carry.
+
+---
+
+## `llm_perf.core.speculative_model`
+
+Speculative decoding on top of the decode step (decode.md §8).
+
+One speculative step is
+
+    t_spec = t_draft + t_verify_GPU + max(0, t_host − ρ_seq · (t_draft + t_verify_GPU))
+
+- `t_verify_GPU`: the model's pass over `n_verify` query tokens per sequence
+    (`n_draft + 1` for a chain), priced by the same step functions as a
+    decode step with `q_tokens = n_verify`. Compute, activation payloads, the
+    touched experts and the LM head grow with the query tokens; dense weights
+    are read once and each sequence's cache once per layer.
+- `t_draft`: the drafter's passes at the decode batch, one token per
+    sequence each. A draft pass of `layers` model-equivalent layers costs
+    that many layers of the plain decode step (a layer's share of the stage
+    time, launches included); each drafted token adds `head` output-head
+    passes of the plain step's LM head.
+- host work (scheduler, sampling, per-sequence bookkeeping) is paid once per
+    speculative step and hides behind the step's GPU time as in a plain step.
+
+The step emits `N = 1 + p + ... + p^n_draft` tokens on average, so the time per output token is `t_spec / N`.
+
+### class `SpeculativeResults`
+
+**Fields**
+
+| Field | Type | Default | Description |
+|---|---|---|---|
+| `method` | `str` | — | — |
+| `n_draft` | `int` | — | — |
+| `n_verify` | `int` | — | — |
+| `p_accept` | `float` | — | — |
+| `N_tok_per_step` | `float` | — | expected tokens emitted per speculative step |
+| `t_draft` | `float` | — | draft passes per step (s) |
+| `t_draft_layers` | `float` | — | of which model-equivalent layers |
+| `t_draft_heads` | `float` | — | of which output heads |
+| `t_verify` | `float` | — | verify pass on the GPU: PP stages + LM head (s) |
+| `t_host_excess` | `float` | — | host work not hidden behind the step's GPU time (s) |
+| `t_step_spec` | `float` | — | one speculative step (s) |
+| `TPOT_spec` | `float` | — | t\_step\_spec / N\_tok\_per\_step (s) |
+| `TPOT_plain` | `float` | — | the plain decode step at the same batch (s) |
+| `speedup` | `float` | — | TPOT\_plain / TPOT\_spec |
+| `verify` | `LatencyResults` | — | the verify pass priced as a step of n\_verify query tokens |
+
+### `compute_speculative(model: LlmModelSpec, system: SystemSpec, partition: PartitionSpec, tuner: TuningSpec, framework: FrameworkSpec, plain: LatencyResults, plan: Optional[DraftPlan]=None) -> Optional[SpeculativeResults]`
+
+Speculative step for the tuner's setting, or None when speculation is off.
+
+`plain` is the decode step at the same batch (`compute_latency` with one query token per sequence); the draft passes are priced from it.
 
 ---

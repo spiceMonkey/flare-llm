@@ -1,7 +1,7 @@
 # API Reference — Core primitives
 
 **Author:** Yue Lu  
-**Date:** November 2026  
+**Date:** December 2026  
 
 Building blocks the core models compose: sharding factors and partition layout, weight / KV / FLOP quantities, collective cost formulas, topology-aware dispatch, and the per-stage communication aggregator.
 
@@ -976,5 +976,123 @@ Per-pipeline-stage communication time — decode.md §5.5.
 TP and SP collectives apply to every layer on the stage. EP collectives apply only to MoE layers (L\_moe/PP per stage). The PP hop is a single inter-stage forward per step.
 
 Prefill cross-references this aggregation — see ``prefill.md`` §3.2 ("Following the same structure as decode.md §5.5").
+
+---
+
+## `llm_perf.core.primitives.speculative`
+
+Speculative decoding: drafter shapes and the acceptance model (decode.md §8).
+
+Speculative decoding is one mechanism with several drafters. Each step:
+
+1. a drafter proposes `n_draft` tokens per sequence;
+2. the model runs one verify pass over `n_verify` query tokens per sequence
+     (`n_draft + 1` for a chain of drafts: the drafts plus the position after
+     them);
+3. the drafted tokens are kept up to the first rejection, plus one token
+     sampled by the model, so a step emits between 1 and `n_draft + 1`
+     tokens.
+
+The verify pass and the acceptance model are the same for every drafter. What differs is the draft cost, written here as a `DraftShape`: how many model-equivalent layers a draft pass runs, how many output-head passes a drafted token needs, and whether one draft pass is run per drafted token (a chain: MTP, EAGLE) or one pass drafts every position (Medusa).
+
+This module is pure: presets, validation and the expected token count. The step time is composed in `core/speculative_model.py`.
+
+### class `DraftShape`
+
+Draft cost of one drafter, in units of the model's own work.
+
+layers    — model-equivalent layers per draft pass (the MTP module is a
+            transformer block of the model's shape; an EAGLE drafter is
+            one decoder layer).
+head      — output-head passes per drafted token, as a fraction of the
+            model's head (below 1 for a reduced draft vocabulary).
+chained   — True: one draft pass per drafted token, each waiting for the
+            previous one. False: one pass drafts every position.
+own\_heads — True when the drafter holds its own head weights (Medusa)
+            instead of sharing the model's output head.
+
+**Fields**
+
+| Field | Type | Default |
+|---|---|---|
+| `layers` | `float` | — |
+| `head` | `float` | — |
+| `chained` | `bool` | — |
+| `own_heads` | `bool` | — |
+
+### class `DraftPlan`
+
+The resolved speculative setting of a run.
+
+**Fields**
+
+| Field | Type | Default | Description |
+|---|---|---|---|
+| `method` | `str` | — | — |
+| `n_draft` | `int` | — | drafted tokens per sequence per step |
+| `n_verify` | `int` | — | query tokens per sequence in the verify pass |
+| `p_accept` | `float` | — | the scalar acceptance the tuner gave (reported; `rates` is what is used) |
+| `rates` | `Tuple[float, ...]` | — | acceptance of draft d given drafts 1..d-1 were accepted, d = 1..n\_draft |
+| `layers` | `float` | — | model-equivalent layers per draft pass |
+| `head` | `float` | — | head passes per drafted token |
+| `chained` | `bool` | — | — |
+| `own_heads` | `bool` | — | — |
+
+#### `draft_passes(self) -> int`
+
+Sequential draft passes per step.
+
+#### `layer_passes(self) -> float`
+
+Model-equivalent layer passes per step, over all draft passes.
+
+#### `head_passes(self) -> float`
+
+Output-head passes per step (one per drafted token, scaled by `head`).
+
+#### `held_layers(self) -> float`
+
+Layers whose weights and cache the drafter keeps on each device.
+
+#### `held_heads(self) -> float`
+
+Extra output heads the drafter keeps (0 when it shares the model's).
+
+#### `tokens_per_step(self) -> float`
+
+### `speculation_on(tuner) -> bool`
+
+True when the tuner turns speculative decoding on.
+
+### `expected_tokens_per_step(n_draft: int, p_accept: float) -> float`
+
+Expected tokens a step emits for a chain of `n_draft` drafts.
+
+Draft `d` is kept only if drafts 1..d are all accepted, so with a per-token acceptance `p` the expected number kept is the truncated geometric sum p + p² + ... + pⁿ, and the model adds one token of its
+own (the i.i.d. acceptance form of Leviathan et al., arXiv:2211.17192):
+
+    N = 1 + Σ_{d=1..n} p^d = (1 − p^(n+1)) / (1 − p)
+
+### `expected_tokens(rates: Sequence[float]) -> float`
+
+Expected tokens a step emits, from per-depth acceptance rates.
+
+`rates[d-1]` is the probability that draft d is accepted given that drafts 1..d-1 were. Draft d is kept with probability r\_1 · ... · r\_d, so
+
+    N = 1 + Σ_d Π_{j<=d} r_j
+
+A single rate repeated n times gives `expected_tokens_per_step(n, p)`. Acceptance usually falls with depth (a drafter trained for the next token is reused for later ones), which a per-depth list captures.
+
+### `accept_rates_from_lengths(lengths: Sequence[float]) -> Tuple[float, ...]`
+
+Per-depth acceptance rates from a measured acceptance-length curve.
+
+`lengths[i]` is the mean tokens per step measured with i + 1 drafted tokens (the acceptance length, AL, which counts the model's own token). The first d drafts of a chain do not depend on how many drafts follow, so AL(n) − AL(n−1) is the probability that draft n is kept, and the ratio of consecutive increments is the conditional rate. AL(0) = 1. Increments are clamped at zero (measurement noise at large depths).
+
+### `draft_plan(tuner) -> Optional[DraftPlan]`
+
+Resolve the tuner's speculative settings, or None when speculation is off.
+
+Raises ValueError on an unknown method, on speculation turned on with no drafted tokens, on an acceptance outside [0, 1], on a negative draft cost, or on a verify pass shorter than the chain it checks. Warns when drafted tokens are set but `spec_method` leaves speculation off.
 
 ---

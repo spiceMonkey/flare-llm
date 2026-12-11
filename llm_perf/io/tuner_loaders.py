@@ -1,6 +1,6 @@
 import json
 from pathlib import Path
-from typing import Any, Dict
+from typing import Any, Dict, Optional
 
 from ..specs.tuner_spec import MemoryPlacementSpec, TuningSpec
 from ..utils import (
@@ -107,9 +107,20 @@ def tuning_spec_from_json_dict(cfg: Dict[str, Any]) -> TuningSpec:
         B_prefill=int(cfg.get("B_prefill", 1)),
         chunk_size=int(cfg.get("chunk_size", 0)),
         placement=placement,
+        spec_method=str(cfg.get("spec_method", _defaults.spec_method)),
         n_tok_draft=int(cfg.get("n_tok_draft", _defaults.n_tok_draft)),
         p_accept=float(cfg.get("p_accept", _defaults.p_accept)),
+        spec_accept_rates=(None if cfg.get("spec_accept_rates") is None
+                           else tuple(float(r) for r in cfg["spec_accept_rates"])),
+        spec_draft_layers=_opt_float(cfg, "spec_draft_layers"),
+        spec_draft_head=_opt_float(cfg, "spec_draft_head"),
+        spec_verify_tokens=(None if cfg.get("spec_verify_tokens") is None else int(cfg["spec_verify_tokens"])),
     )
+
+
+def _opt_float(cfg: dict, key: str) -> Optional[float]:
+    v = cfg.get(key)
+    return None if v is None else float(v)
 
 
 def load_tuning_spec(path: str | Path) -> TuningSpec:
