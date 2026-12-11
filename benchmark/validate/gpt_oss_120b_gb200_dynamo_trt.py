@@ -49,12 +49,16 @@ TP, EP, NUM = 4, 1, 4
 # The batch is the number of requests decoding on the replica, not the client
 # concurrency (common.load_measured: concurrency x decoding share / workers).
 # On that batch the fitted cut scores 5.6% and the held-out ISL 8192 cut 6.3%.
-DEFAULT_BW_ETA = 0.79
-DEFAULT_C_SEQ_US = 10.1
-DEFAULT_KERNEL_LAUNCH_US = 4.0
-DEFAULT_C_ORCH_US = 0.0
-DEFAULT_SEQ_OVERLAP = 0.0
-DEFAULT_KERNEL_OVERLAP = 0.55
+# The constants are read from calibration.json (shared with the MCP server's calibration presets);
+# the note above says how they were fitted.
+from common import calibration  # noqa: E402
+_CAL = calibration("gpt_oss_120b_gb200_dynamo_trt")
+DEFAULT_BW_ETA = _CAL["bw_eta"]
+DEFAULT_C_SEQ_US = _CAL["framework"]["c_seq_us"]
+DEFAULT_KERNEL_LAUNCH_US = _CAL["framework"]["kernel_launch_us"]
+DEFAULT_C_ORCH_US = _CAL["framework"]["c_orch_us"]
+DEFAULT_SEQ_OVERLAP = _CAL["framework"]["seq_overlap_factor"]
+DEFAULT_KERNEL_OVERLAP = _CAL["framework"]["kernel_overlap_factor"]
 
 
 def main() -> int:

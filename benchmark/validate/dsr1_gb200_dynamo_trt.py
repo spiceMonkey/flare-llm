@@ -63,13 +63,17 @@ CO_LOCATED_WORKLOADS = [(1024, 1024), (8192, 1024)]
 # The data itself is noisy in places (for example 11.88 ms at B = 128 against
 # 7.74 ms at B = 144 on the TP = 36 cut), which bounds what any fit can reach.
 # Fitted error 13.4% over the 43 points (4.3% on the co-located TP-attention cut); 14.5% on a cut held out of the fit.
-DEFAULT_BW_ETA = 0.57
-DEFAULT_C_SEQ_US = 5.5
-DEFAULT_KERNEL_LAUNCH_US = 4.0
-DEFAULT_C_ORCH_US = 510.0
-DEFAULT_SEQ_OVERLAP = 0.0
-DEFAULT_KERNEL_OVERLAP = 0.35
-DEFAULT_MOE_A2A_PATTERN = "scatter"
+# The constants are read from calibration.json (shared with the MCP server's calibration presets);
+# the note above says how they were fitted.
+from common import calibration  # noqa: E402
+_CAL = calibration("dsr1_gb200_dynamo_trt")
+DEFAULT_BW_ETA = _CAL["bw_eta"]
+DEFAULT_C_SEQ_US = _CAL["framework"]["c_seq_us"]
+DEFAULT_KERNEL_LAUNCH_US = _CAL["framework"]["kernel_launch_us"]
+DEFAULT_C_ORCH_US = _CAL["framework"]["c_orch_us"]
+DEFAULT_SEQ_OVERLAP = _CAL["framework"]["seq_overlap_factor"]
+DEFAULT_KERNEL_OVERLAP = _CAL["framework"]["kernel_overlap_factor"]
+DEFAULT_MOE_A2A_PATTERN = _CAL["framework"]["moe_a2a_pattern"]
 
 
 def run_exact(args) -> tuple[list[tuple], int]:

@@ -46,7 +46,7 @@ python benchmark/validate/dsr1_gb200_dynamo_trt.py --out-dir /tmp/plots
 | `--out-dir` | `benchmark/results/` | Where to write plots |
 | `--check MAE_PCT` | None | If set, exit non-zero when overall MAE exceeds this |
 
-The four calibration knobs (`--flops-eta`, `--bw-eta`, `--c-seq-us`, `--c-orch-us`) default to **per-driver** values — each script ships with `DEFAULT_BW_ETA` / `DEFAULT_C_SEQ_US` / `DEFAULT_C_ORCH_US` constants tuned to its specific (model, hardware, framework) cut so out-of-box runs land within reasonable MAE without users having to know the magic numbers. Override on the command line for sweeps; `--bw-eta 1.0 --c-seq-us 0 --c-orch-us 0` removes the fitted memory and host terms (the system spec's `hbm_eta_beta`, the 4 µs kernel launch and its overlap factor still apply, so this is not a bare roofline).
+The four calibration knobs (`--flops-eta`, `--bw-eta`, `--c-seq-us`, `--c-orch-us`) default to **per-driver** values — each script's `DEFAULT_BW_ETA` / `DEFAULT_C_SEQ_US` / `DEFAULT_C_ORCH_US` (and its other fitted constants) are read from that cut's entry in `calibration.json`, one entry per (model, hardware, framework) cut with the fit error and the layouts it was checked on, so out-of-box runs land within reasonable MAE without users having to know the magic numbers. `calibration_local.json` beside it, in the same format and not published, holds setups kept locally; `common.calibration(<driver stem>)` reads both. Override on the command line for sweeps; `--bw-eta 1.0 --c-seq-us 0 --c-orch-us 0` removes the fitted memory and host terms (the system spec's `hbm_eta_beta`, the 4 µs kernel launch and its overlap factor still apply, so this is not a bare roofline).
 
 Each driver may also expose its own filters (`--cut`, `--tp`, etc.) — see `--help`.
 
@@ -82,7 +82,7 @@ Empirical anchors observed across the validator suite:
 
 ### Re-tuning the defaults
 
-Re-tune after `fetch.py` pulls new InferenceX rows: grid-sweep `(bw_eta, c_seq)` for the cut, copy the best fit into the driver's `DEFAULT_*` constants, and update the docstring comment with the resulting MAE.
+Re-tune after `fetch.py` pulls new InferenceX rows: grid-sweep `(bw_eta, c_seq)` for the cut, write the best fit into the cut's entry in `calibration.json` (the driver's `DEFAULT_*` names read it), and update that entry's `fit` text and the driver's comment with the resulting MAE.
 
 ## Adding a new validator
 
@@ -92,7 +92,7 @@ Re-tune after `fetch.py` pulls new InferenceX rows: grid-sweep `(bw_eta, c_seq)`
 
 3. Confirm there's a system spec in `llm_perf/database/system/<id>.json` that matches the InferenceX `hardware`. Add one if not — e.g. `b200.8gpu` for single-server B200.
 
-4. Copy one of the existing drivers as a template, replace the constants at the top (`MODEL`, `SYSTEM`, `PRECISION`, `ISL`, `OSL`, the partition shape), and adjust the `load_measured(...)` filters to land on your specific cut.
+4. Copy one of the existing drivers as a template, replace the constants at the top (`MODEL`, `SYSTEM`, `PRECISION`, `ISL`, `OSL`, the partition shape), add an entry for the cut to `calibration.json` (or `calibration_local.json` for a setup you keep locally) and point the driver's `calibration("<driver stem>")` at it, and adjust the `load_measured(...)` filters to land on your specific cut.
 
 5. Smoke-test: `python benchmark/validate/<your_driver>.py --check 50`
 

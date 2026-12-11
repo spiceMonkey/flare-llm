@@ -12,6 +12,7 @@ from __future__ import annotations
 import argparse
 import csv
 import dataclasses
+import json
 import sys
 from dataclasses import dataclass
 from pathlib import Path
@@ -43,6 +44,32 @@ from llm_perf.specs.tuner_spec import TuningSpec  # noqa: E402
 
 INFERENCEX_FLAT = _REPO_ROOT / "benchmark" / "inferenceX" / "data" / "flat"
 DEFAULT_RESULTS_DIR = _REPO_ROOT / "benchmark" / "results"
+CALIBRATION_FILES = (
+    Path(__file__).resolve().with_name("calibration.json"),          # published setups
+    Path(__file__).resolve().with_name("calibration_local.json"),    # setups kept locally, not published; may be absent
+)
+
+
+def calibration_presets() -> dict:
+    """Every setup's fitted constants: `calibration.json`, plus `calibration_local.json` when it is present."""
+    presets: dict = {}
+    for path in CALIBRATION_FILES:
+        if path.exists():
+            with open(path, encoding="utf-8") as fh:
+                presets.update(json.load(fh)["presets"])
+    return presets
+
+
+def calibration(setup: str) -> dict:
+    """One setup's fitted constants. `setup` is the validator's file stem.
+
+    The per-setup validators take their `DEFAULT_*` constants from these files, and the MCP server's calibration
+    presets read the same files, so a refit changes both.
+    """
+    presets = calibration_presets()
+    if setup not in presets:
+        raise KeyError(f"no calibration for setup {setup!r} in {[p.name for p in CALIBRATION_FILES]}")
+    return presets[setup]
 
 
 # ────────────────────────────────────────────────────────────────────────────

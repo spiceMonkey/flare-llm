@@ -1,0 +1,66 @@
+{
+ "schema": "llm_perf.calibration",
+ "about": "Per-setup calibration of FLARE's decode model: the constants each validator under benchmark/validate/ fitted so that predicted time per output token (TPOT) matches measured TPOT for one (model, hardware, serving stack) setup. The validators read their constants from this file, and so does the MCP server's calibration presets, so the two cannot drift apart. A setup's framework is the neutral framework with these fields set and in-network collectives off; bw_eta and flops_eta scale the system's memory bandwidth and compute peak; bytes_per_param, when set, replaces the model's stored precision (0.5 = FP4). Errors are mean absolute TPOT errors over the measured points of the setup. Setups kept locally (not published) go in calibration_local.json beside this file, in the same format; the readers merge the two when it is present.",
+ "source": "Measured TPOT from the InferenceX public benchmark dataset (SemiAnalysis LLC, Apache-2.0, https://github.com/SemiAnalysisAI/InferenceX; snapshot fetched 2026-05-09, plus the November 2026 snapshot for some cuts; see benchmark/inferenceX/NOTICE). These constants are an unofficial analysis derived from that data; the canonical source is InferenceX.",
+ "presets": {
+  "dsr1_gb200_dynamo_trt": {
+   "model": "deepseek_r1_0528",
+   "system": "gb200.72gpu",
+   "stack": "Dynamo + TensorRT-LLM",
+   "bytes_per_param": 0.5,
+   "status": "fitted",
+   "flops_eta": 1.0,
+   "bw_eta": 0.57,
+   "framework": {
+    "c_seq_us": 5.5,
+    "kernel_launch_us": 4.0,
+    "c_orch_us": 510.0,
+    "seq_overlap_factor": 0.0,
+    "kernel_overlap_factor": 0.35,
+    "moe_a2a_pattern": "scatter",
+    "inc_enabled": false
+   },
+   "validated_layouts": [
+    {
+     "attention_mode": "dp",
+     "tp_ep_layout": "co_located"
+    },
+    {
+     "attention_mode": "tp",
+     "tp_ep_layout": "co_located"
+    },
+    {
+     "attention_mode": "tp",
+     "tp_ep_layout": "orthogonal"
+    }
+   ],
+   "fit": "Fitted on eight cuts together (43 points): 13.4% (4.3% on the co-located TP-attention cut); 14.5% on a cut held out of the fit.",
+   "validator": "benchmark/validate/dsr1_gb200_dynamo_trt.py"
+  },
+  "gpt_oss_120b_gb200_dynamo_trt": {
+   "model": "gpt_oss_120b",
+   "system": "gb200.72gpu",
+   "stack": "Dynamo + TensorRT-LLM",
+   "bytes_per_param": null,
+   "status": "fitted",
+   "flops_eta": 1.0,
+   "bw_eta": 0.79,
+   "framework": {
+    "c_seq_us": 10.1,
+    "kernel_launch_us": 4.0,
+    "c_orch_us": 0.0,
+    "seq_overlap_factor": 0.0,
+    "kernel_overlap_factor": 0.55,
+    "inc_enabled": false
+   },
+   "validated_layouts": [
+    {
+     "attention_mode": "tp",
+     "tp_ep_layout": "orthogonal"
+    }
+   ],
+   "fit": "Fitted on one cut: 5.6%; 6.3% on the held-out ISL 8192 cut.",
+   "validator": "benchmark/validate/gpt_oss_120b_gb200_dynamo_trt.py"
+  }
+ }
+}
