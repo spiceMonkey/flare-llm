@@ -13,8 +13,10 @@
     "n_experts": 128,
     "k_active": 4,
     "I_moe": 2880,
-    "n_moe_layers": 36
+    "n_moe_layers": 36,
+    "expert_reuse_share": 0.34
   },
+  "_comment_expert_reuse_share": "Speculative verify pass only. Measured: 11.6 distinct routed experts per layer over a verification set of four tokens (EAGLE-3 draft tree of three steps, top-2 per step; batch 1; average of seven datasets, greedy decoding) against 15.3 for independent routing of 4 of 128 (arXiv 2607.12696, Table 1; between 10.3 and 12.2 per dataset; about 11.9, a share of 0.31, at sampling temperature 1). Solving 128 * (1 - (1 - 4/128)^q_eff) = 11.6 gives q_eff = 2.99 of 4 tokens, share (4 - 2.99) / 3 = 0.34. The set is selected from a tree, not a chain; on Qwen3-235B the same paper's tree-selected sets reuse less than consecutive windows in arXiv 2610.38981 (0.28 against 0.50), so a chain may reuse more.",
   "_comment_n_kv": "HF config sets head_dim=64 explicitly (not H/n_q=45). True KV/token = 2 * 8 * 64 * b = 1024b. Framework infers d_head=H/n_q=45, so we adjust n_kv from 8 to 11 to recover H_kv ≈ 8 * 64 = 512 (n_kv=11 gives 495, ~3% under). Attention FLOPs are approximate.",
   "_comment_bytes_per_param": "MXFP4 quantization (quant_method=mxfp4 in HF config) → b=0.5. The HF converter defaults to b=2 (BF16); overridden here to match the deployed precision.",
   "_comment_moe": "All 36 layers are MoE (no dense layers). 128 experts per layer, top-k=4. I_moe = intermediate_size = 2880. SwiGLU activation.",

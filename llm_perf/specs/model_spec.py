@@ -16,8 +16,9 @@ class MoESpec:
     # speculative verify pass (decode.md §8.3), which reads the experts of
     # B · (1 + (1 − s_reuse) · (q − 1)) tokens: 0 = every query token routed
     # independently (upper bound on the experts read), 1 = the q tokens of a
-    # sequence share one set of experts. Measured values: distinct experts of
-    # four consecutive tokens against independent routing.
+    # sequence share one set of experts. Measured values: distinct experts
+    # that four tokens verified together reach, against independent routing;
+    # set only from a measurement on that model (see the model JSON comment).
     expert_reuse_share: float = 0.0
 
     def __post_init__(self) -> None:

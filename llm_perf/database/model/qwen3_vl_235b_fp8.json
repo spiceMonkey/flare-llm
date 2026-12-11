@@ -10,6 +10,7 @@
     "n_experts": 128,
     "n_moe_layers": 94
   },
+  "_comment_expert_reuse_share": "expert_reuse_share is left at its default 0: no measurement on this model was found. Hypothesis, not applied: its language model has the shape of Qwen3-235B-A22B (same published text config: 128 experts, top-8, 94 layers), whose measured share is 0.50 over four consecutive tokens (arXiv 2610.38981, Table 20) and 0.28 over tree-selected verification sets (arXiv 2607.12696, Table 1). Its weights were trained further for vision, so its router may differ.",
   "n_kv": 4,
   "n_q": 64,
   "name": "qwen3_vl_235b_fp8",

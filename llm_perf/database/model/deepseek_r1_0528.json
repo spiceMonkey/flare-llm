@@ -15,6 +15,7 @@
     "I_moe": 2048,
     "n_moe_layers": 58
   },
+  "_comment_expert_reuse_share": "expert_reuse_share is left at its default 0 (every query token of the speculative verify pass routed independently) because that is what was measured on this router family: DeepSeek-V3.1 with MTP reaches 31.4 distinct routed experts per layer over a verification set of four tokens, against 30.5 for independent routing of 8 of 256, a share between -0.06 and -0.01 on each of seven datasets at both temperatures (arXiv 2607.12696, Table 1). At sampling temperature 1 its average acceptance length of 3.49 of a possible 4 needs a fully accepted chain in at least half the steps, so most of those sets were chains of consecutive drafts. No consecutive-token measurement on DeepSeek-V3 or R1 itself was found.",
   "mla": {
     "d_c": 512,
     "d_q_c": 1536,
