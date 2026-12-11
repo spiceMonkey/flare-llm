@@ -141,7 +141,7 @@ Per-stage-pass HBM traffic per device (weights + KV cache read).
 
 `q_tokens` (query tokens per sequence; `n_draft + 1` in a speculative
 verify pass, decode.md §8.3) enters only the touched-experts expectation:
-each query token is routed on its own, so a pass of `B · q_tokens` tokens reaches more experts. Dense weights are read once per pass and each sequence's cache once per layer, whatever the number of query tokens.
+each query token is routed on its own, so the pass reaches the experts of `B · (1 + (1 − s) · (q_tokens − 1))` tokens, with `s` the router's `MoESpec.expert_reuse_share` (0: `B · q_tokens` independent tokens). Dense weights are read once per pass and each sequence's cache once per layer, whatever the number of query tokens.
 
 "Per pass" means one microbatch crossing one pipeline stage; a token pays this once on each of the PP stages (see `decode_microbatch`).
 
@@ -828,6 +828,7 @@ Speculative decoding on top of the decode step (decode.md §8).
 One speculative step is
 
     t_spec = t_draft + t_verify_GPU + max(0, t_host − ρ_seq · (t_draft + t_verify_GPU))
+    t_host = c_orch + c_seq · B_host · n_verify
 
 - `t_verify_GPU`: the model's pass over `n_verify` query tokens per sequence
     (`n_draft + 1` for a chain), priced by the same step functions as a
@@ -839,8 +840,13 @@ One speculative step is
     that many layers of the plain decode step (a layer's share of the stage
     time, launches included); each drafted token adds `head` output-head
     passes of the plain step's LM head.
-- host work (scheduler, sampling, per-sequence bookkeeping) is paid once per
-    speculative step and hides behind the step's GPU time as in a plain step.
+- host work: the per-step floor `c_orch` is paid once per speculative step;
+    the per-sequence term `c_seq · B_host` is paid per checked token, i.e.
+    `n_verify` times. Both constants are fitted on plain steps, where a
+    sequence handles one token, so per sequence and per token cannot be told
+    apart there; per checked token is the reading the measured MTP rows favour
+    (sandbox/studies/speculative/options_sensitivity.py). The total hides
+    behind the step's GPU time as in a plain step.
 
 The step emits `N = 1 + p + ... + p^n_draft` tokens on average, so the time per output token is `t_spec / N`.
 
@@ -859,6 +865,7 @@ The step emits `N = 1 + p + ... + p^n_draft` tokens on average, so the time per 
 | `t_draft_layers` | `float` | — | of which model-equivalent layers |
 | `t_draft_heads` | `float` | — | of which output heads |
 | `t_verify` | `float` | — | verify pass on the GPU: PP stages + LM head (s) |
+| `t_host` | `float` | — | gross host work per speculative step (s) |
 | `t_host_excess` | `float` | — | host work not hidden behind the step's GPU time (s) |
 | `t_step_spec` | `float` | — | one speculative step (s) |
 | `TPOT_spec` | `float` | — | t\_step\_spec / N\_tok\_per\_step (s) |

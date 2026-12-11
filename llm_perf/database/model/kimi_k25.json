@@ -13,7 +13,8 @@
     "n_experts": 384,
     "k_active": 9,
     "I_moe": 2048,
-    "n_moe_layers": 60
+    "n_moe_layers": 60,
+    "expert_reuse_share": 0.34
   },
   "mla": {
     "d_c": 512,
@@ -26,6 +27,7 @@
   "_comment_mla": "Multi-head Latent Attention (DSv3 family): kv_lora_rank → d_c=512, qk_nope_head_dim=128, qk_rope_head_dim=64, v_head_dim=128, q_lora_rank → d_q_c=1536. Per-token-per-layer KV = (d_c + d_qk_rope) bytes at FP8 = 576 B. n_kv is the canonical n_q=64 and is ignored when mla is present.",
   "_comment_k_active": "8 routed experts + 1 shared expert (always active). Shared expert approximated by k=9.",
   "_comment_n_moe_layers": "first_k_dense_replace=1 → first layer is dense, remaining 60 are MoE.",
+  "_comment_expert_reuse_share": "Speculative verify pass only. Measured: 23.3 distinct routed experts per layer over four consecutive tokens (MT-Bench, three drafted tokens, batch 1) against 31.0 for independent routing of 8 of 384 (arXiv 2610.38981, Table 20). Solving 384 * (1 - (1 - 8/384)^q_eff) = 23.3 gives q_eff = 2.97 of 4 tokens, share (4 - 2.97) / 3 = 0.34. Measured on the routed experts; applied here to k = 9 with the shared expert folded in.",
   "tied_embeddings": false,
   "_comment": "The input embedding and the LM head are separate matrices in the published weights (`tied_embeddings` false), so memory holds two vocabulary matrices."
 }

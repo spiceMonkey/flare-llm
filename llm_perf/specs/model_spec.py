@@ -11,6 +11,18 @@ class MoESpec:
     k_active: int            # k (experts per token)
     I_moe: int               # I_moe (per-expert FFN dim)
     n_moe_layers: Optional[int] = None  # if only subset of L layers is MoE
+    # s_reuse: how far the consecutive tokens of one sequence reuse each
+    # other's experts, a property of the trained router. Enters only the
+    # speculative verify pass (decode.md §8.3), which reads the experts of
+    # B · (1 + (1 − s_reuse) · (q − 1)) tokens: 0 = every query token routed
+    # independently (upper bound on the experts read), 1 = the q tokens of a
+    # sequence share one set of experts. Measured values: distinct experts of
+    # four consecutive tokens against independent routing.
+    expert_reuse_share: float = 0.0
+
+    def __post_init__(self) -> None:
+        if not 0.0 <= self.expert_reuse_share <= 1.0:
+            raise ValueError(f"MoE expert_reuse_share must be in [0, 1], got {self.expert_reuse_share}")
 
 
 @dataclass

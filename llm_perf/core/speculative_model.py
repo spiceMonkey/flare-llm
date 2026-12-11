@@ -3,6 +3,7 @@
 One speculative step is
 
     t_spec = t_draft + t_verify_GPU + max(0, t_host − ρ_seq · (t_draft + t_verify_GPU))
+    t_host = c_orch + c_seq · B_host · n_verify
 
   - `t_verify_GPU`: the model's pass over `n_verify` query tokens per sequence
     (`n_draft + 1` for a chain), priced by the same step functions as a
@@ -14,8 +15,13 @@ One speculative step is
     that many layers of the plain decode step (a layer's share of the stage
     time, launches included); each drafted token adds `head` output-head
     passes of the plain step's LM head.
-  - host work (scheduler, sampling, per-sequence bookkeeping) is paid once per
-    speculative step and hides behind the step's GPU time as in a plain step.
+  - host work: the per-step floor `c_orch` is paid once per speculative step;
+    the per-sequence term `c_seq · B_host` is paid per checked token, i.e.
+    `n_verify` times. Both constants are fitted on plain steps, where a
+    sequence handles one token, so per sequence and per token cannot be told
+    apart there; per checked token is the reading the measured MTP rows favour
+    (sandbox/studies/speculative/options_sensitivity.py). The total hides
+    behind the step's GPU time as in a plain step.
 
 The step emits `N = 1 + p + ... + p^n_draft` tokens on average, so the time
 per output token is `t_spec / N`.
@@ -52,6 +58,7 @@ class SpeculativeResults:
     t_draft_layers: float     #   of which model-equivalent layers
     t_draft_heads: float      #   of which output heads
     t_verify: float           # verify pass on the GPU: PP stages + LM head (s)
+    t_host: float             # gross host work per speculative step (s)
     t_host_excess: float      # host work not hidden behind the step's GPU time (s)
     t_step_spec: float        # one speculative step (s)
     TPOT_spec: float          # t_step_spec / N_tok_per_step (s)
@@ -99,9 +106,12 @@ def compute_speculative(
     t_draft_heads = plan.head_passes * plain.t_LM
     t_draft = t_draft_layers + t_draft_heads
 
-    # Host work once per speculative step, hidden behind its GPU time.
+    # Host work: the per-step floor once, the per-sequence term per checked
+    # token (decode.md §8.5); hidden behind the step's GPU time.
+    t_host_orch = framework.c_orch_us * 1e-6
+    t_host = t_host_orch + q * (plain.t_step_seq - t_host_orch)
     t_gpu = t_draft + t_verify
-    t_host_excess = max(0.0, plain.t_step_seq - framework.seq_overlap_factor * t_gpu)
+    t_host_excess = max(0.0, t_host - framework.seq_overlap_factor * t_gpu)
     t_step_spec = t_gpu + t_host_excess
 
     N = plan.tokens_per_step
@@ -110,7 +120,7 @@ def compute_speculative(
         method=plan.method, n_draft=plan.n_draft, n_verify=plan.n_verify, p_accept=plan.p_accept,
         N_tok_per_step=N,
         t_draft=t_draft, t_draft_layers=t_draft_layers, t_draft_heads=t_draft_heads,
-        t_verify=t_verify, t_host_excess=t_host_excess,
+        t_verify=t_verify, t_host=t_host, t_host_excess=t_host_excess,
         t_step_spec=t_step_spec, TPOT_spec=TPOT_spec, TPOT_plain=plain.TPOT,
         speedup=plain.TPOT / TPOT_spec if TPOT_spec > 0 else 0.0,
         verify=verify,

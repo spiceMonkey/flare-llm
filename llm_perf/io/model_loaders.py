@@ -39,6 +39,7 @@ def _parse_moe(moe_cfg: Optional[Dict[str, Any]]) -> Optional[MoESpec]:
         n_moe_layers=int(moe_cfg["n_moe_layers"])
         if "n_moe_layers" in moe_cfg and moe_cfg["n_moe_layers"] is not None
         else None,
+        expert_reuse_share=float(moe_cfg.get("expert_reuse_share", 0.0)),
     )
 
 

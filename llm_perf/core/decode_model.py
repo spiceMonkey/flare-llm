@@ -421,9 +421,11 @@ def compute_traffic(
 
     `q_tokens` (query tokens per sequence; `n_draft + 1` in a speculative
     verify pass, decode.md §8.3) enters only the touched-experts expectation:
-    each query token is routed on its own, so a pass of `B · q_tokens` tokens
-    reaches more experts. Dense weights are read once per pass and each
-    sequence's cache once per layer, whatever the number of query tokens.
+    each query token is routed on its own, so the pass reaches the experts of
+    `B · (1 + (1 − s) · (q_tokens − 1))` tokens, with `s` the router's
+    `MoESpec.expert_reuse_share` (0: `B · q_tokens` independent tokens).
+    Dense weights are read once per pass and each sequence's cache once per
+    layer, whatever the number of query tokens.
 
     "Per pass" means one microbatch crossing one pipeline stage; a token
     pays this once on each of the PP stages (see `decode_microbatch`).
@@ -446,9 +448,14 @@ def compute_traffic(
     # Parameter traffic (embedding is outside the forward path by convention).
     # Dense weights: read every step. MoE: uses B-aware expectation of touched
     # experts (only the routed-to experts contribute to per-step HBM traffic).
+    # The q query tokens of a sequence reuse each other's experts by the
+    # router's reuse share s: they reach the experts of 1 + (1 - s)(q - 1)
+    # independent tokens.
+    s_reuse = model.moe.expert_reuse_share if model.moe is not None else 0.0
+    q_route = 1.0 + (1.0 - s_reuse) * (q_tokens - 1.0)
     T_theta = (
         dense_weight_bytes(model, partition, framework)
-        + moe_weight_traffic_bytes(model, partition, framework, B * q_tokens)
+        + moe_weight_traffic_bytes(model, partition, framework, B * q_route)
     )
     # KV read traffic for one sequence of S context tokens (per-token / per-sequence,
     # per-device — decode.md §2.3 T_{KV,token}).

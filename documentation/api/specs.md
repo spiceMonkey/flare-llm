@@ -21,6 +21,7 @@ MoE configuration, if the model uses experts.
 | `k_active` | `int` | — | k (experts per token) |
 | `I_moe` | `int` | — | I\_moe (per-expert FFN dim) |
 | `n_moe_layers` | `Optional[int]` | `None` | if only subset of L layers is MoE |
+| `expert_reuse_share` | `float` | `0.0` | — |
 
 ### class `MLASpec`
 
