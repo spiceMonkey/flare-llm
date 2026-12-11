@@ -245,3 +245,23 @@ List available framework IDs from llm\_perf/database/framework.
 Load a FrameworkSpec from llm\_perf/database/framework/{framework\_id}.json.
 
 ---
+
+## `llm_perf.io.system_resize`
+
+A system spec at another device count, with sustained-to-nameplate deflators.
+
+The multi-box system files (`b200.multibox`, `h100.multibox`, `gb200.multibox`, ...) are templates: the outer fabric tier's port count follows the device count they are loaded at. These helpers do that resize, and scale the compute peak and memory bandwidth by calibration factors. They used to live in `benchmark/validate/common.py`, which still re-exports them.
+
+### `resize_outer_fabric_tier(system: SystemSpec, num_devices: int) -> SystemSpec`
+
+For multi-tier systems, set the outer fabric tier's `ports` to `ceil(num_devices / inner_tier.ports)` so the IB tier scales with the declared cluster size. Inert for single-tier systems.
+
+Used to parameterize multibox templates (b200.multibox, b300.multibox, h100.multibox, h200.multibox) by `num_devices` rather than carrying one pre-shaped JSON per supported GPU count.
+
+### `system_with_eta(system: SystemSpec, *, num_devices: int | None=None, flops_eta: float=1.0, bw_eta: float=1.0) -> SystemSpec`
+
+Apply nameplate-to-sustained discount factors and override device count.
+
+`flops_eta ∈ (0, 1]` scales `device.peak_flops_TF` (effective compute peak). `bw_eta ∈ (0, 1]` scales every memory tier's `bandwidth_GBps` (and the legacy `hbm_bandwidth_GBps` field on single-tier devices). `num_devices` overrides the cluster size if provided. For multi-tier systems it also auto-resizes the outer fabric tier's `ports` to match (so `b200.multibox` template loads correctly at any GPU count). Returns a new SystemSpec; the original is not mutated.
+
+---

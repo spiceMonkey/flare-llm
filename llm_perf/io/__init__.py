@@ -7,6 +7,7 @@ from .partition_loaders import load_partition_spec, partition_spec_from_json_dic
 from .tuner_loaders import load_tuning_spec, tuning_spec_from_json_dict
 from .overhead_loaders import load_overhead_spec, overhead_spec_from_json_dict
 from .disagg_loaders import load_disagg_spec, disagg_spec_from_json_dict
+from .system_resize import resize_outer_fabric_tier, system_with_eta
 
 from .database_loaders import (
     list_hw_system_ids,
@@ -43,4 +44,6 @@ __all__ = [
     "load_model_from_db",
     "load_tuner_from_db",
     "load_framework_from_db",
+    "resize_outer_fabric_tier",
+    "system_with_eta",
 ]
