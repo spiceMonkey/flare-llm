@@ -274,7 +274,10 @@ Per-device weight footprint (M\_θ) for the MoE-layer slice.
 
     M_theta_moe = (L_moe / PP) · (attn_per_device · b + 3HI_moe·N_exp/D_exp · b_exp)
 
-with b\_exp = `model.expert_bytes()` (the experts' own precision when `MoESpec.expert_bytes_per_param` is set, else b).
+with b\_exp = `model.expert_bytes()` (the experts' own precision when `MoESpec.expert_bytes_per_param` is set, else b). With shared experts (`MoESpec.n_shared_experts` > 0) the expert term counts the routed slots
+only and the shared experts are a term of their own at the model width:
+
+    + P_sh · b      (P_sh from `_shared_expert_params_per_device`)
 
 This is the *maximum resident set* required in HBM — every expert weight must be held even if a given step touches only some of them (the next step may select any expert). For per-step **traffic** (bytes loaded into the compute pipeline this step), use `moe_weight_traffic_bytes(...)` which applies the expectation-of- touched-experts correction.
 
@@ -297,6 +300,10 @@ the power `B`:
     f_touched(B) = 1 − (1 − k_active / N_exp) ** B
 
 Every rank holding a slice of a touched expert reads its slice, so the same fraction applies to every rank whatever the TP/EP sharding — the traffic can never exceed the footprint. At small B (B·k\_active ≪ N\_exp) f\_touched ≈ B·k\_active/N\_exp and traffic scales linearly with B; at large B it converges to the footprint formula. `B` is the batch one stage pass processes (the decode microbatch), and may be fractional.
+
+With shared experts (`MoESpec.n_shared_experts` > 0) the router picks k\_routed = k\_active − n\_shared of the slots, so f\_touched uses k\_routed,
+and the shared experts are read in full every step at the model width:
++ P\_sh · b (see `moe_weight_bytes`).
 
 The uniform-routing assumption is a known source of model inaccuracy:
 real production routers can exhibit hot-spotting (some experts touched more often than others) and load-balancing-loss anti-correlation; modeling that requires per-deployment routing statistics not generally available.
@@ -364,6 +371,9 @@ portion of one decoded token summed across all layers:
     F_linear_per_token =
         (L_dense/PP) · [F_attn_proj + 6HI_dense/TP]
       + (L_moe  /PP) · [F_attn_proj + 6HkI_moe/D_exp + 2HN_exp]
+
+(kI\_moe is the summed width a token runs through, `MoESpec.active_width`:
+k\_routed·I\_moe + N\_sh·I\_sh when shared experts have their own width.)
 
 where `F_attn_proj` is the attention projection FLOPs per layer per
 device, branching on attention variant:

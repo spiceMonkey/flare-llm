@@ -8,15 +8,18 @@
   "I_dense": 18432,
   "vocab_size": 129280,
   "max_seq_len": 1048576,
-  "bytes_per_param": 0.5,
+  "bytes_per_param": 1,
+  "kv_bytes_per_elem": 1.0,
   "moe": {
     "n_experts": 384,
     "k_active": 7,
     "n_shared_experts": 1,
     "I_moe": 3072,
-    "n_moe_layers": 61
+    "n_moe_layers": 61,
+    "expert_bytes_per_param": 0.53125
   },
-  "_comment_k_active": "6 routed experts + 1 shared expert (always active), so k_active = 7 and n_shared_experts = 1: compute and the touched-expert count use 7; the expert all-to-all sends 6 copies unless the stack dispatches the shared expert too (FrameworkSpec.ep_dispatch_shared_experts).",
+  "_comment_bytes_per_param": "Precision of the released weights (huggingface.co/deepseek-ai/DeepSeek-V4-Pro config.json, read 2026-12-16): quantization_config fp8 (e4m3, 128 x 128 weight blocks, ue8m0 scales, dynamic activation quantization) for the linear layers, expert_dtype fp4, torch_dtype bfloat16. So bytes_per_param 1 (the FP8 block scales, about 1 byte per 16,384 weights, are left out), activations and exchanged values at 1 byte (dynamic FP8, the default act width), and routed experts at 0.53125 bytes. Assumptions, as the config does not say: expert_dtype covers the routed experts only, with the shared expert at FP8 like the other linear layers; the fp4 layout is MXFP4 (one 8-bit scale per 32 weights); the vocabulary matrices are priced at 1 byte, though earlier DeepSeek FP8 releases keep them at bf16 (one width serves all non-expert weights here). Compute is priced at the FP8 peak. Cache at FP8 (kv_bytes_per_elem 1), as DeepSeek-R1's entry in this database, whose release config has the same quantization block; the config itself has no KV-cache quantization, so a stack that keeps the cache at the model dtype (bf16) holds twice this. Before 2026-12-16 the file set 0.5 for everything, the cache included.",
+  "_comment_k_active": "6 routed experts + 1 shared expert (always active), so k_active = 7 and n_shared_experts = 1: compute uses 7; the router makes 6 picks per token (the touched-expert count), and the shared expert's weights are held and read every step at the model width; the expert all-to-all sends 6 copies unless the stack dispatches the shared expert too (FrameworkSpec.ep_dispatch_shared_experts), which also decides where the shared weights sit.",
   "_comment_caveats": "Architecture-specific extensions NOT modeled: Compressed Sparse Attention (CSA), Heavily Compressed Attention (HCA), Multi-Token Prediction (MTP) head with num_nextn_predict_layers=1, sliding_window=128 on attention. These reduce real per-token compute and KV traffic vs the framework's MLA + MoE generic forms; predicted decode latency is therefore an upper bound.",
   "tied_embeddings": false,
   "_comment": "The input embedding and the LM head are separate matrices in the published weights (`tied_embeddings` false), so memory holds two vocabulary matrices.",

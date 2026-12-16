@@ -23,11 +23,21 @@ MoE configuration, if the model uses experts.
 | `n_moe_layers` | `Optional[int]` | `None` | if only subset of L layers is MoE |
 | `expert_reuse_share` | `float` | `0.0` | — |
 | `n_shared_experts` | `int` | `0` | — |
+| `I_shared` | `Optional[int]` | `None` | — |
 | `expert_bytes_per_param` | `Optional[float]` | `None` | — |
 
 #### `k_routed(self) -> int`
 
 Experts per token chosen by the router: k\_active - n\_shared\_experts.
+
+#### `shared_width(self) -> int`
+
+FFN width of one shared expert: `I_shared`, else `I_moe`.
+
+#### `active_width(self) -> int`
+
+Summed FFN width a token runs through in a MoE layer:
+k\_active * I\_moe, or k\_routed * I\_moe + n\_shared * I\_shared when the shared experts have their own width.
 
 ### class `MLASpec`
 
@@ -562,6 +572,7 @@ Sourced from `decode.md §7.1, §7.2` (host overhead) and `attention.md §3.5` (
 | `n_redundant_experts` | `int` | `0` |
 | `ep_combine_bytes_per_elem` | `Optional[float]` | `None` |
 | `ep_dispatch_shared_experts` | `bool` | `True` |
+| `shared_expert_split` | `str` | `'attention'` |
 | `microbatch_overlap_factor` | `float` | `0.0` |
 | `mla_mode` | `str` | `'absorbed'` |
 | `inc_enabled` | `bool` | `True` |

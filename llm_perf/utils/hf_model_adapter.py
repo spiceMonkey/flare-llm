@@ -297,6 +297,9 @@ def _extract_moe_dict(cfg: Dict[str, Any], L: int) -> Optional[Dict[str, Any]]:
                       n_shared_experts (always active, same size as a routed
                       expert: added to k_active), first_k_dense_replace (the
                       first k layers are dense: n_moe_layers = L - k)
+      * Qwen2-MoE / Qwen3.5: shared_expert_intermediate_size, one always-active
+                      shared FFN: n_shared_experts = 1, added to k_active, with
+                      its own width I_shared when it differs from the experts'
       * Mixtral, gpt-oss: num_local_experts, num_experts_per_tok or
                       experts_per_token; the experts use `intermediate_size`
 
@@ -318,6 +321,9 @@ def _extract_moe_dict(cfg: Dict[str, Any], L: int) -> Optional[Dict[str, Any]]:
             "refusing to convert it as a dense model"
         )
     n_shared = int(tc.get("n_shared_experts") or 0)
+    shared_width = int(tc.get("shared_expert_intermediate_size") or 0)
+    if not n_shared and shared_width:
+        n_shared = 1   # one shared FFN, possibly wider than an expert
     k_active += n_shared
     n_dense = int(tc.get("first_k_dense_replace") or 0)
     out = {
@@ -328,6 +334,8 @@ def _extract_moe_dict(cfg: Dict[str, Any], L: int) -> Optional[Dict[str, Any]]:
     }
     if n_shared:
         out["n_shared_experts"] = n_shared   # of k_active; the expert all-to-all may leave them out
+        if shared_width and shared_width != I_moe:
+            out["I_shared"] = shared_width
     return out
 
 

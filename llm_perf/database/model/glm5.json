@@ -24,7 +24,7 @@
     "d_v": 256
   },
   "_comment_mla": "Multi-head Latent Attention (DSv3-family dimensions): kv_lora_rank → d_c=512, qk_rope_head_dim=64, qk_nope_head_dim=128, v_head_dim=128; q_lora_rank → d_q_c=1536. Per-token-per-layer KV = (512+64) bytes at FP8 = 576 B. n_kv is set to canonical n_q=64 and is ignored when mla is present.",
-  "_comment_k_active": "8 routed experts + 1 shared expert (always active), so k_active = 9 and n_shared_experts = 1: compute and the touched-expert count use 9; the expert all-to-all sends 8 copies unless the stack dispatches the shared expert too (FrameworkSpec.ep_dispatch_shared_experts).",
+  "_comment_k_active": "8 routed experts + 1 shared expert (always active), so k_active = 9 and n_shared_experts = 1: compute uses 9; the router makes 8 picks per token (the touched-expert count), and the shared expert's weights are held and read every step at the model width; the expert all-to-all sends 8 copies unless the stack dispatches the shared expert too (FrameworkSpec.ep_dispatch_shared_experts), which also decides where the shared weights sit.",
   "_comment_n_moe_layers": "first_k_dense_replace=3 → first 3 layers are dense, remaining 75 are MoE.",
   "_comment_caveats": "DeepSeek Sparse Attention (DSA) with index_topk=2048 not modeled — reduces real attention FLOPs at long context (see attention.md §5); framework treats attention as full O(S) score / value compute over the MLA latent.",
   "tied_embeddings": false,

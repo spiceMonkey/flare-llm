@@ -344,10 +344,12 @@ def run_framework(
         # pareto_vs_mem_alpha*) construct their own FrameworkSpec with
         # `inc_enabled=True` and explicit `tp_algorithm_decode="auto"`.
         inc_enabled=False,
-        # ep_dispatch_shared_experts stays at its default (True, shared experts sent like routed ones), which is
-        # what the constants in calibration.json were fitted with; the stack JSONs set False. Run with False on
-        # 2026-12-16 the summaries moved by at most half a point of mean error (Kimi overall 12.2% -> 12.3%).
-        # Change it together with a refit.
+        # ep_dispatch_shared_experts stays at its default (True: shared experts sent like routed ones, their
+        # weights among the expert slots); the stack JSONs set False. The constants in calibration.json were fitted
+        # before 2026-12-16, when the shared expert was priced as a ninth routed pick; with the separate shared term
+        # the summaries moved (baseline val.txt re-saved 2026-12-16, the previous one kept as val_2026-12-11.txt).
+        # Run with False the same day: every summary within 0.7 points, most slightly better (DSR1 GB300
+        # Dynamo-SGLang 9.7% -> 9.0%). Change it together with a refit.
     )
     if kernel_launch_us is not None:
         fw_kwargs["kernel_launch_us"] = kernel_launch_us

@@ -107,6 +107,13 @@ def framework_spec_from_json_dict(cfg: Dict[str, Any]) -> FrameworkSpec:
             f"'scatter', got {moe_a2a_pattern!r}"
         )
 
+    shared_expert_split = cfg.get("shared_expert_split", "attention")
+    if shared_expert_split not in ("attention", "a2a_replicated", "sp_replicated"):
+        raise ValueError(
+            f"framework configuration: 'shared_expert_split' must be 'attention', 'a2a_replicated' or "
+            f"'sp_replicated', got {shared_expert_split!r}"
+        )
+
     mla_mode = cfg.get("mla_mode", "absorbed")
     if mla_mode not in ("absorbed", "materialized"):
         raise ValueError(
@@ -197,6 +204,7 @@ def framework_spec_from_json_dict(cfg: Dict[str, Any]) -> FrameworkSpec:
         n_redundant_experts=int(cfg.get("n_redundant_experts", _defaults.n_redundant_experts)),
         ep_combine_bytes_per_elem=_combine_width(cfg),
         ep_dispatch_shared_experts=bool(cfg.get("ep_dispatch_shared_experts", _defaults.ep_dispatch_shared_experts)),
+        shared_expert_split=shared_expert_split,
         microbatch_overlap_factor=_unit_fraction(cfg, "microbatch_overlap_factor", _defaults.microbatch_overlap_factor),
         mla_mode=mla_mode,
         inc_enabled=bool(cfg.get("inc_enabled", _defaults.inc_enabled)),

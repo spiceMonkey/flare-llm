@@ -45,7 +45,7 @@ import math
 from ...specs.framework_spec import FrameworkSpec
 from ...specs.model_spec import LlmModelSpec
 from ...specs.partition_spec import PartitionSpec
-from .sharding_factors import D_attn, D_emb, D_exp, expert_slots
+from .sharding_factors import D_attn, D_batch, D_emb, D_exp, expert_slots
 
 
 def _split_layers(model: LlmModelSpec) -> tuple[int, int, int, int]:
@@ -135,6 +135,55 @@ def dense_weight_bytes(
     ) * b
 
 
+def _shared_expert_params_per_device(
+    model: LlmModelSpec,
+    partition: PartitionSpec,
+    framework: FrameworkSpec,
+    d_exp_moe: int,
+) -> float:
+    """Per-layer shared-expert parameters one device holds (and reads every step).
+
+        P_sh = N_sh · 3·H·I_sh / D_sh
+
+    I_sh = `MoESpec.shared_width` (I_moe unless the model states its own).
+    Where the shared experts sit follows how the stack runs them:
+      - sent through the all-to-all like a routed expert
+        (`FrameworkSpec.ep_dispatch_shared_experts` True; DeepSeek-V3 report,
+        section 3.4.2): one copy among the expert group's slots, D_sh = D_exp
+        (see `_routed_slots` for the redundant slot it takes);
+      - computed on the token's own rank: by the engine's rule,
+        `FrameworkSpec.shared_expert_split`:
+          "attention"      D_sh = D_attn (TensorRT-LLM);
+          "a2a_replicated" D_sh = 1 with the all-to-all backend (scatter,
+                           EP > 1), else TP (SGLang);
+          "sp_replicated"  D_sh = 1 under sequence-parallel MoE (scatter,
+                           EP > 1, D_batch > 1), else D_attn (vLLM).
+    """
+    n_sh = model.moe.n_shared_experts
+    a2a = framework.moe_a2a_pattern == "scatter" and partition.EP > 1
+    rule = getattr(framework, "shared_expert_split", "attention")
+    if getattr(framework, "ep_dispatch_shared_experts", True):
+        d_sh = d_exp_moe
+    elif rule == "a2a_replicated":
+        d_sh = 1 if a2a else partition.TP
+    elif rule == "sp_replicated" and a2a and D_batch(partition, framework) > 1:
+        d_sh = 1
+    else:
+        d_sh = D_attn(partition, framework)
+    return n_sh * 3 * model.H * model.moe.shared_width / d_sh
+
+
+def _routed_slots(model: LlmModelSpec, framework: FrameworkSpec, n_slot: int) -> int:
+    """Expert slots that hold routed experts. A dispatched shared expert takes
+    redundant slots when the deployment has them (the DeepSeek-V3 decode unit's
+    64 extra slots hold redundant and shared experts), so up to N_sh of the
+    `n_redundant_experts` slots are its; otherwise every slot is routed."""
+    if not getattr(framework, "ep_dispatch_shared_experts", True):
+        return n_slot
+    n_red = max(0, int(getattr(framework, "n_redundant_experts", 0)))
+    return n_slot - min(model.moe.n_shared_experts, n_red)
+
+
 def moe_weight_bytes(
     model: LlmModelSpec, partition: PartitionSpec, framework: FrameworkSpec
 ) -> float:
@@ -143,7 +192,11 @@ def moe_weight_bytes(
         M_theta_moe = (L_moe / PP) · (attn_per_device · b + 3HI_moe·N_exp/D_exp · b_exp)
 
     with b_exp = `model.expert_bytes()` (the experts' own precision when
-    `MoESpec.expert_bytes_per_param` is set, else b).
+    `MoESpec.expert_bytes_per_param` is set, else b). With shared experts
+    (`MoESpec.n_shared_experts` > 0) the expert term counts the routed slots
+    only and the shared experts are a term of their own at the model width:
+
+        + P_sh · b      (P_sh from `_shared_expert_params_per_device`)
 
     This is the *maximum resident set* required in HBM — every expert
     weight must be held even if a given step touches only some of them
@@ -169,6 +222,13 @@ def moe_weight_bytes(
 
     P_attn_dev = _per_layer_attn_params_per_device(model, partition, framework)
 
+    if model.moe.n_shared_experts > 0:
+        # Routed slots at the experts' width, shared experts held whole at the model width.
+        P_sh = _shared_expert_params_per_device(model, partition, framework, d_exp_moe)
+        N_routed = _routed_slots(model, framework, N_exp)
+        return (L_moe / PP) * (
+            P_attn_dev * b + (3 * H * I_moe * N_routed) / d_exp_moe * model.expert_bytes() + P_sh * b
+        )
     if model.moe.expert_bytes_per_param is None:
         return (L_moe / PP) * (
             P_attn_dev + (3 * H * I_moe * N_exp) / d_exp_moe
@@ -213,6 +273,11 @@ def moe_weight_traffic_bytes(
     large B it converges to the footprint formula. `B` is the batch one
     stage pass processes (the decode microbatch), and may be fractional.
 
+    With shared experts (`MoESpec.n_shared_experts` > 0) the router picks
+    k_routed = k_active − n_shared of the slots, so f_touched uses k_routed,
+    and the shared experts are read in full every step at the model width:
+    + P_sh · b (see `moe_weight_bytes`).
+
     The uniform-routing assumption is a known source of model inaccuracy:
     real production routers can exhibit hot-spotting (some experts touched
     more often than others) and load-balancing-loss anti-correlation;
@@ -244,6 +309,16 @@ def moe_weight_traffic_bytes(
         f_touched = 1.0
     else:
         f_touched = -math.expm1(B * math.log1p(-k_active / N_exp))
+
+    if model.moe.n_shared_experts > 0:
+        # The router reaches k_routed of the slots; the shared experts are read in full every step.
+        k_routed = max(1, model.moe.k_routed)
+        N_routed = _routed_slots(model, framework, N_exp)
+        f_routed = 1.0 if k_routed >= N_routed else -math.expm1(B * math.log1p(-k_routed / N_routed))
+        P_sh = _shared_expert_params_per_device(model, partition, framework, d_exp_moe)
+        return (L_moe / PP) * (
+            P_attn_dev * b + (3 * H * I_moe * N_routed / d_exp_moe) * f_routed * model.expert_bytes() + P_sh * b
+        )
 
     # Expert-FFN traffic is the touched fraction of the rank's expert footprint.
     if model.moe.expert_bytes_per_param is None:

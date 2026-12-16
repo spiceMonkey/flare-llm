@@ -181,8 +181,26 @@ class FrameworkSpec:
     # all-to-all with 9 experts per token (arXiv:2505.09343, section 2.3.2).
     # False: the shared experts run on the token's own rank and only the
     # k_active - n_shared_experts routed copies are dispatched and combined.
-    # Payloads only; compute, weights and the collective counts are unchanged.
+    # Also decides where the shared experts' weights sit: among the expert
+    # slots when dispatched (one copy, taking a redundant slot first); when
+    # local, by the engine's rule in shared_expert_split below. Compute and the
+    # collective counts are unchanged.
     ep_dispatch_shared_experts: bool = True
+    # Where a locally computed shared expert sits (ep_dispatch_shared_experts
+    # False; a dispatched one is among the expert slots). Engine rules:
+    #   "attention" (default) — split like attention: TP under TP-attention,
+    #       whole on every rank under DP-attention (TensorRT-LLM,
+    #       _compute_shared_expert_tp_size: 1 under attention DP, else
+    #       gcd(I_sh / block, TP)).
+    #   "a2a_replicated" — whole on every rank when the expert all-to-all
+    #       backend is on (moe_a2a_pattern "scatter", EP > 1), split by TP
+    #       otherwise (SGLang deepseek_v2.py: parallel_group "replicated" for
+    #       every all-to-all backend, "tp" without one).
+    #   "sp_replicated" — whole on every rank under sequence-parallel MoE (the
+    #       all-to-all backend with several attention groups: scatter, EP > 1,
+    #       D_batch > 1), split like attention otherwise (vLLM: disable_tp when
+    #       use_sequence_parallel_moe, which needs EP, TP > 1 and DP > 1).
+    shared_expert_split: str = "attention"
 
     # Dual micro-batch overlap (DeepSeek-V3 report, arXiv:2412.19437, section
     # 3.4): a device group splits the sequences of a stage pass into two

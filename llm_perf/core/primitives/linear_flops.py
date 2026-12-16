@@ -7,6 +7,9 @@ portion of one decoded token summed across all layers:
         (L_dense/PP) · [F_attn_proj + 6HI_dense/TP]
       + (L_moe  /PP) · [F_attn_proj + 6HkI_moe/D_exp + 2HN_exp]
 
+(kI_moe is the summed width a token runs through, `MoESpec.active_width`:
+k_routed·I_moe + N_sh·I_sh when shared experts have their own width.)
+
 where `F_attn_proj` is the attention projection FLOPs per layer per
 device, branching on attention variant:
 - GQA / MHA: `(4H² + 4HH_kv) / D_attn` — TP under TP-attn,
@@ -112,7 +115,11 @@ def ffn_flops_per_token(
     I_dense = model.I_dense
 
     F_layer_dense_ffn = (6 * H * I_dense) / d_exp_dense
-    F_layer_moe_ffn = (6 * H * k * I_moe) / d_exp_moe + 2 * H * N_exp
+    if model.moe is not None and model.moe.I_shared is not None:
+        # Shared experts of their own width (MoESpec.I_shared).
+        F_layer_moe_ffn = (6 * H * model.moe.active_width) / d_exp_moe + 2 * H * N_exp
+    else:
+        F_layer_moe_ffn = (6 * H * k * I_moe) / d_exp_moe + 2 * H * N_exp
 
     return (L_dense / PP) * F_layer_dense_ffn + (L_moe / PP) * F_layer_moe_ffn
 
@@ -136,6 +143,8 @@ def moe_expert_flops_per_token(
     L = model.L
     L_moe = model.moe.n_moe_layers if model.moe.n_moe_layers else L
     d_exp_moe = D_exp(partition, framework, layer_kind="moe", n_exp_cap=expert_slots(model, framework))
+    if model.moe.I_shared is not None:
+        return (L_moe / partition.PP) * (6 * model.H * model.moe.active_width) / d_exp_moe
     return (L_moe / partition.PP) * (6 * model.H * model.moe.k_active * model.moe.I_moe) / d_exp_moe
 
 

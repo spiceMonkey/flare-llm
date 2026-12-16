@@ -107,7 +107,7 @@ class LlmPerfEquations:
             "expr": " T_theta * R_gpu / (F_token * B_eff_mem - T_kv * R_gpu) ",
         },
         "F_prefill_device": {
-            "description": "Per-device prefill FLOPs, split by dense vs MoE layers. MoE adds an unsharded router term.",
+            "description": "Per-device prefill FLOPs, split by dense vs MoE layers. MoE adds an unsharded router term. k I_moe is the summed active width (k_routed I_moe + N_sh I_sh when shared experts have their own width).",
             "latex": r"F_{\text{prefill,device}} = \frac{L_{\text{dense}}}{PP}\left[\frac{(4H^2 + 4HH_{kv} + 6HI_{\text{dense}})S}{TP} + \frac{4S^2 H}{TP \cdot SP}\right] + \frac{L_{\text{moe}}}{PP}\left[\frac{(4H^2 + 4HH_{kv})S}{TP} + \frac{6HkI_{\text{moe}}S}{TP \cdot EP} + \frac{4S^2 H}{TP \cdot SP} + 2HN_{\text{exp}}S\right]",
             "expr": " (L_dense/PP) * ((4*H**2+4*H*H_kv+6*H*I_dense)*S/TP + 4*S**2*H/(TP*SP)) + (L_moe/PP) * ((4*H**2+4*H*H_kv)*S/TP + 6*H*k*I_moe*S/(TP*EP) + 4*S**2*H/(TP*SP) + 2*H*N_exp*S) ",
         },

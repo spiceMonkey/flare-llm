@@ -22,21 +22,24 @@ class MoESpec:
     expert_reuse_share: float = 0.0
     # n_shared: how many of the k_active experts per token are shared experts
     # (always active, the same for every token, not chosen by the router).
-    # k_active keeps counting them, so compute and the touched-expert count
-    # are unchanged; the field tells the expert all-to-all which copies are
-    # routed (FrameworkSpec.ep_dispatch_shared_experts decides whether the
-    # shared ones travel too). 0 = none, the previous behaviour.
-    # Weights: a shared expert is priced inside the routed pool, as one of the
-    # k_active experts a token touches out of n_experts (+ redundant) slots, at
-    # the routed width below; it is not held or read as a separate always-on
-    # matrix. That under-counts its memory (one expert per MoE layer on every
-    # rank that computes it) and, with expert_bytes_per_param set, prices its
-    # reads at the routed width rather than bytes_per_param.
+    # k_active keeps counting them for compute; the router's picks, which set
+    # the touched-expert count, are k_routed = k_active - n_shared_experts, and
+    # the expert all-to-all sends the routed copies plus, when
+    # FrameworkSpec.ep_dispatch_shared_experts is True, the shared ones.
+    # 0 = none, the previous behaviour.
+    # Weights: a shared expert is held and read every step at bytes_per_param,
+    # apart from the routed slots, which the router reaches with k_routed per
+    # token; where it sits follows the stack
+    # (weight_quantities._shared_expert_params_per_device).
     n_shared_experts: int = 0
+    # I_sh: FFN width of one shared expert when it differs from I_moe (Qwen2-MoE
+    # has one shared FFN eight experts wide). None = I_moe, true of every model
+    # in the database. Enters the shared weights and the expert FLOPs.
+    I_shared: Optional[int] = None
     # b_exp: bytes per routed-expert weight, scales included (e.g. 0.5625 for
     # INT4 with one bf16 scale per 32 weights), when the experts are stored at
     # another precision than the rest of the model. None = bytes_per_param.
-    # Applies to the whole expert pool, the shared experts included (see above).
+    # Routed experts only; shared experts keep bytes_per_param (see above).
     # Weight memory and weight traffic only; compute keeps the model's
     # precision (weight-only quantized experts compute at the activation width).
     expert_bytes_per_param: Optional[float] = None
@@ -49,11 +52,28 @@ class MoESpec:
                              f"with k_active {self.k_active}")
         if self.expert_bytes_per_param is not None and not self.expert_bytes_per_param > 0:
             raise ValueError(f"MoE expert_bytes_per_param must be > 0, got {self.expert_bytes_per_param}")
+        if self.I_shared is not None and not (self.I_shared > 0 and self.n_shared_experts > 0):
+            raise ValueError(f"MoE I_shared must be > 0 and needs n_shared_experts > 0, got {self.I_shared} "
+                             f"with n_shared_experts {self.n_shared_experts}")
 
     @property
     def k_routed(self) -> int:
         """Experts per token chosen by the router: k_active - n_shared_experts."""
         return self.k_active - self.n_shared_experts
+
+    @property
+    def shared_width(self) -> int:
+        """FFN width of one shared expert: `I_shared`, else `I_moe`."""
+        return self.I_moe if self.I_shared is None else self.I_shared
+
+    @property
+    def active_width(self) -> int:
+        """Summed FFN width a token runs through in a MoE layer:
+        k_active * I_moe, or k_routed * I_moe + n_shared * I_shared when the
+        shared experts have their own width."""
+        if self.I_shared is None:
+            return self.k_active * self.I_moe
+        return self.k_routed * self.I_moe + self.n_shared_experts * self.I_shared
 
 
 @dataclass
