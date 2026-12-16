@@ -204,7 +204,9 @@ def _preset_specs(args: dict[str, Any], preset_id: str) -> BaseSpecs:
         notes.append(f"calibration {preset_id!r}: {p['fit']}")
     model = load("model", args["model"])
     if p.get("bytes_per_param") is not None:
-        model = dataclasses.replace(model, bytes_per_param=float(p["bytes_per_param"]))
+        # The preset's precision is that of the measured checkpoint, for every weight: the experts too, where the
+        # model JSON stores them at their own released width (as the validators do).
+        model = model.with_weight_precision(float(p["bytes_per_param"]))
     system = system_with_eta(load("system", args["system"]), num_devices=args.get("num_devices"),
                              flops_eta=float(p["flops_eta"]), bw_eta=float(p["bw_eta"]))
     fov = dict(ov.get("framework") or {})

@@ -36,6 +36,7 @@ from .memory_placement import (
 from .primitives.sharding_factors import scatter_direct as is_scatter_direct
 from .primitives.sharding_factors import tp_scatter as is_tp_scatter
 from .primitives.sharding_factors import expert_slots
+from .primitives.sharding_factors import dispatched_experts
 from .primitives import (
     attn_proj_flops_per_token,
     ffn_flops_per_token,
@@ -534,7 +535,7 @@ def compute_comm(
 
     if model.moe is not None:
         g_EP = min(g_EP, expert_slots(model, fw))
-        k = model.moe.k_active
+        k = dispatched_experts(model, fw)   # shared experts travel only if the stack dispatches them
     else:
         g_EP = 1
         k = 1

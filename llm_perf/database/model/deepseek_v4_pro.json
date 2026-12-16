@@ -12,10 +12,11 @@
   "moe": {
     "n_experts": 384,
     "k_active": 7,
+    "n_shared_experts": 1,
     "I_moe": 3072,
     "n_moe_layers": 61
   },
-  "_comment_k_active": "6 routed experts + 1 shared expert (always active). Shared expert approximated by k=7.",
+  "_comment_k_active": "6 routed experts + 1 shared expert (always active), so k_active = 7 and n_shared_experts = 1: compute and the touched-expert count use 7; the expert all-to-all sends 6 copies unless the stack dispatches the shared expert too (FrameworkSpec.ep_dispatch_shared_experts).",
   "_comment_caveats": "Architecture-specific extensions NOT modeled: Compressed Sparse Attention (CSA), Heavily Compressed Attention (HCA), Multi-Token Prediction (MTP) head with num_nextn_predict_layers=1, sliding_window=128 on attention. These reduce real per-token compute and KV traffic vs the framework's MLA + MoE generic forms; predicted decode latency is therefore an upper bound.",
   "tied_embeddings": false,
   "_comment": "The input embedding and the LM head are separate matrices in the published weights (`tied_embeddings` false), so memory holds two vocabulary matrices.",

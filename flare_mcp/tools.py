@@ -83,6 +83,8 @@ def _model_row(id_: str) -> dict[str, Any]:
     if m.moe is not None:
         moe = {"experts": m.moe.n_experts, "active": m.moe.k_active,
                "moe_layers": m.moe.n_moe_layers if m.moe.n_moe_layers is not None else m.L,
+               "shared_experts": m.moe.n_shared_experts,
+               "expert_bytes_per_param": m.expert_bytes(),
                "expert_reuse_share": m.moe.expert_reuse_share}
     return {"id": id_, "name": m.name, "layers": m.L, "hidden": m.H, "q_heads": m.n_q, "kv_heads": m.n_kv,
             "attention": "mla" if m.mla is not None else "gqa", "vocab": m.vocab_size, "max_context": m.max_seq_len,

@@ -39,6 +39,7 @@ from ..specs.system_spec import SystemSpec, TierSpec
 from ..specs.tuner_spec import TuningSpec
 from .primitives import G_EP, G_TP, axis_stride, decode_microbatch, enumerate_options, group_batch, overlap_passes
 from .primitives.sharding_factors import scatter_direct
+from .primitives.sharding_factors import dispatched_experts
 
 
 def optimize_collective_algorithms(
@@ -64,7 +65,7 @@ def optimize_collective_algorithms(
       A new FrameworkSpec with all `auto` fields replaced by concrete
       names. Non-`auto` fields pass through unchanged.
     """
-    k_active = model.moe.k_active if model.moe is not None else 1
+    k_active = dispatched_experts(model, framework)   # the payload the calculators price
     H = model.H
     b = model.act_bytes()   # collective payloads are activations
     inc_enabled = framework.inc_enabled

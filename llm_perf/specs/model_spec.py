@@ -1,5 +1,5 @@
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Optional
 
 
@@ -20,10 +20,40 @@ class MoESpec:
     # that four tokens verified together reach, against independent routing;
     # set only from a measurement on that model (see the model JSON comment).
     expert_reuse_share: float = 0.0
+    # n_shared: how many of the k_active experts per token are shared experts
+    # (always active, the same for every token, not chosen by the router).
+    # k_active keeps counting them, so compute and the touched-expert count
+    # are unchanged; the field tells the expert all-to-all which copies are
+    # routed (FrameworkSpec.ep_dispatch_shared_experts decides whether the
+    # shared ones travel too). 0 = none, the previous behaviour.
+    # Weights: a shared expert is priced inside the routed pool, as one of the
+    # k_active experts a token touches out of n_experts (+ redundant) slots, at
+    # the routed width below; it is not held or read as a separate always-on
+    # matrix. That under-counts its memory (one expert per MoE layer on every
+    # rank that computes it) and, with expert_bytes_per_param set, prices its
+    # reads at the routed width rather than bytes_per_param.
+    n_shared_experts: int = 0
+    # b_exp: bytes per routed-expert weight, scales included (e.g. 0.5625 for
+    # INT4 with one bf16 scale per 32 weights), when the experts are stored at
+    # another precision than the rest of the model. None = bytes_per_param.
+    # Applies to the whole expert pool, the shared experts included (see above).
+    # Weight memory and weight traffic only; compute keeps the model's
+    # precision (weight-only quantized experts compute at the activation width).
+    expert_bytes_per_param: Optional[float] = None
 
     def __post_init__(self) -> None:
         if not 0.0 <= self.expert_reuse_share <= 1.0:
             raise ValueError(f"MoE expert_reuse_share must be in [0, 1], got {self.expert_reuse_share}")
+        if not 0 <= self.n_shared_experts < self.k_active:
+            raise ValueError(f"MoE n_shared_experts must be in [0, k_active), got {self.n_shared_experts} "
+                             f"with k_active {self.k_active}")
+        if self.expert_bytes_per_param is not None and not self.expert_bytes_per_param > 0:
+            raise ValueError(f"MoE expert_bytes_per_param must be > 0, got {self.expert_bytes_per_param}")
+
+    @property
+    def k_routed(self) -> int:
+        """Experts per token chosen by the router: k_active - n_shared_experts."""
+        return self.k_active - self.n_shared_experts
 
 
 @dataclass
@@ -174,6 +204,25 @@ class LlmModelSpec:
     def act_bytes(self) -> float:
         """Bytes per activation / logit / collective-payload element."""
         return self.bytes_per_param if self.act_bytes_per_elem is None else self.act_bytes_per_elem
+
+    def expert_bytes(self) -> float:
+        """Bytes per routed-expert weight: `moe.expert_bytes_per_param`, else `bytes_per_param`."""
+        if self.moe is None or self.moe.expert_bytes_per_param is None:
+            return self.bytes_per_param
+        return self.moe.expert_bytes_per_param
+
+    def with_weight_precision(self, bytes_per_param: float) -> "LlmModelSpec":
+        """A copy with every weight at `bytes_per_param`, the experts included.
+
+        For a run whose checkpoint precision is stated as one width (a measured
+        setup, a calibration preset): setting `bytes_per_param` alone would keep
+        experts that the model stores at their own width. KV and activation
+        widths are not touched.
+        """
+        m = replace(self, bytes_per_param=bytes_per_param)
+        if m.moe is not None and m.moe.expert_bytes_per_param is not None:
+            m = replace(m, moe=replace(m.moe, expert_bytes_per_param=None))
+        return m
 
     def d_head(self) -> float:
         """Head dimension: `head_dim` when the model states one, else H / n_q.

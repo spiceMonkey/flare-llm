@@ -13,6 +13,7 @@ from .memory_placement import resolve_placement, t_mem_from_placement
 from .primitives.sharding_factors import scatter_direct as is_scatter_direct
 from .primitives.sharding_factors import tp_scatter as is_tp_scatter
 from .primitives.sharding_factors import expert_slots
+from .primitives.sharding_factors import dispatched_experts
 from .primitives import (
     attn_proj_flops_per_token,
     ffn_flops_per_token,
@@ -254,7 +255,7 @@ def compute_prefill_comm(
     # Resolve EP group size up front so the dispatcher sees the correct radix.
     if model.moe is not None:
         g_EP = min(g_EP, expert_slots(model, fw))
-        k_active = model.moe.k_active
+        k_active = dispatched_experts(model, fw)   # copies dispatched per token (shared ones only if the stack sends them)
     else:
         g_EP = 1
         k_active = 1

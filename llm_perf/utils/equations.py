@@ -92,9 +92,9 @@ class LlmPerfEquations:
             "expr": " B * H * b ",
         },
         "msg_EP": {
-            "description": "Per-device EP all-to-all payload per decode step (MoE).",
-            "latex": r"m_{EP} = B \cdot k \cdot H \cdot b",
-            "expr": " B * k * H * b ",
+            "description": "Per-device EP all-to-all payload per decode step (MoE). k_disp = k, or k - N_sh where the shared experts run on the token's own rank.",
+            "latex": r"m_{EP} = B \cdot k_{\mathrm{disp}} \cdot H \cdot b",
+            "expr": " B * k_disp * H * b ",
         },
         "msg_SP": {
             "description": "Per-device SP ring all-gather payload per decode step.",

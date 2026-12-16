@@ -25,5 +25,7 @@
   "kernel_overlap_factor": 1.0,
   "c_seq_us": 5.0,
   "seq_overlap_factor": 0.0,
-  "_comment": "Host work adds to the GPU step (`seq_overlap_factor` 0): every validator of this stack that has been fitted to measurement uses that rule, and with full overlap the same constants score markedly worse on the measured points. The other host constants here are starting points for the stack; a fit to measurement is per setup (model, hardware and stack) and lives in the validators under benchmark/validate/."
+  "_comment": "Host work adds to the GPU step (`seq_overlap_factor` 0): every validator of this stack that has been fitted to measurement uses that rule, and with full overlap the same constants score markedly worse on the measured points. The other host constants here are starting points for the stack; a fit to measurement is per setup (model, hardware and stack) and lives in the validators under benchmark/validate/.",
+  "ep_dispatch_shared_experts": false,
+  "_comment_ep_dispatch_shared_experts": "TensorRT-LLM (NVIDIA/TensorRT-LLM@5067983, _torch/models/modeling_deepseekv3.py): under attention DP the shared experts use DP too (shared_tp_size 1) and run on the local hidden states in parallel with the routed path that holds the all-to-all. Dynamo serves that engine unchanged. So only the k_active - n_shared_experts routed copies are dispatched and combined. DeepSeek's own decode deployment does send the shared expert (arXiv:2412.19437, section 3.4.2), which is the library default."
 }

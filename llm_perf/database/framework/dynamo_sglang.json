@@ -25,5 +25,7 @@
   "tp_ep_layout": "co_located",
   "kernel_overlap_factor": 1.0,
   "c_seq_us": 5.0,
-  "seq_overlap_factor": 1.0
+  "seq_overlap_factor": 1.0,
+  "ep_dispatch_shared_experts": false,
+  "_comment_ep_dispatch_shared_experts": "SGLang (sgl-project/sglang@17e1daa, python/sglang/srt/models/deepseek_v2.py): the DeepEP path runs the shared expert locally (forward_deepep: shared_output = self._forward_shared_experts(hidden_states), on an alternate stream) and keeps shared-expert fusion off with DeepEP by default; the opt-in fusion routes the shared expert to the home rank, and only the opt-in --enable-waterfill dispatches it remotely (DeepSeek's scheme). Dynamo serves that engine unchanged. So only the k_active - n_shared_experts routed copies are dispatched and combined. DeepSeek's own decode deployment does send the shared expert (arXiv:2412.19437, section 3.4.2), which is the library default."
 }

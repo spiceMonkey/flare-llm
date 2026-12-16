@@ -22,6 +22,12 @@ MoE configuration, if the model uses experts.
 | `I_moe` | `int` | — | I\_moe (per-expert FFN dim) |
 | `n_moe_layers` | `Optional[int]` | `None` | if only subset of L layers is MoE |
 | `expert_reuse_share` | `float` | `0.0` | — |
+| `n_shared_experts` | `int` | `0` | — |
+| `expert_bytes_per_param` | `Optional[float]` | `None` | — |
+
+#### `k_routed(self) -> int`
+
+Experts per token chosen by the router: k\_active - n\_shared\_experts.
 
 ### class `MLASpec`
 
@@ -102,6 +108,16 @@ Bytes per KV-cache element.
 #### `act_bytes(self) -> float`
 
 Bytes per activation / logit / collective-payload element.
+
+#### `expert_bytes(self) -> float`
+
+Bytes per routed-expert weight: `moe.expert_bytes_per_param`, else `bytes_per_param`.
+
+#### `with_weight_precision(self, bytes_per_param: float) -> 'LlmModelSpec'`
+
+A copy with every weight at `bytes_per_param`, the experts included.
+
+For a run whose checkpoint precision is stated as one width (a measured setup, a calibration preset): setting `bytes_per_param` alone would keep experts that the model stores at their own width. KV and activation widths are not touched.
 
 #### `d_head(self) -> float`
 
@@ -545,6 +561,7 @@ Sourced from `decode.md §7.1, §7.2` (host overhead) and `attention.md §3.5` (
 | `host_per_group` | `bool` | `False` |
 | `n_redundant_experts` | `int` | `0` |
 | `ep_combine_bytes_per_elem` | `Optional[float]` | `None` |
+| `ep_dispatch_shared_experts` | `bool` | `True` |
 | `microbatch_overlap_factor` | `float` | `0.0` |
 | `mla_mode` | `str` | `'absorbed'` |
 | `inc_enabled` | `bool` | `True` |

@@ -140,7 +140,10 @@ def moe_weight_bytes(
 ) -> float:
     """Per-device weight footprint (M_θ) for the MoE-layer slice.
 
-        M_theta_moe = (L_moe / PP) · (attn_per_device + 3HI_moe·N_exp/D_exp) · b
+        M_theta_moe = (L_moe / PP) · (attn_per_device · b + 3HI_moe·N_exp/D_exp · b_exp)
+
+    with b_exp = `model.expert_bytes()` (the experts' own precision when
+    `MoESpec.expert_bytes_per_param` is set, else b).
 
     This is the *maximum resident set* required in HBM — every expert
     weight must be held even if a given step touches only some of them
@@ -166,9 +169,14 @@ def moe_weight_bytes(
 
     P_attn_dev = _per_layer_attn_params_per_device(model, partition, framework)
 
+    if model.moe.expert_bytes_per_param is None:
+        return (L_moe / PP) * (
+            P_attn_dev + (3 * H * I_moe * N_exp) / d_exp_moe
+        ) * b
+    # Experts stored at their own precision (MoESpec.expert_bytes_per_param).
     return (L_moe / PP) * (
-        P_attn_dev + (3 * H * I_moe * N_exp) / d_exp_moe
-    ) * b
+        P_attn_dev * b + (3 * H * I_moe * N_exp) / d_exp_moe * model.expert_bytes()
+    )
 
 
 def moe_weight_traffic_bytes(
@@ -238,9 +246,14 @@ def moe_weight_traffic_bytes(
         f_touched = -math.expm1(B * math.log1p(-k_active / N_exp))
 
     # Expert-FFN traffic is the touched fraction of the rank's expert footprint.
+    if model.moe.expert_bytes_per_param is None:
+        return (L_moe / PP) * (
+            P_attn_dev + (3 * H * I_moe * N_exp / d_exp_moe) * f_touched
+        ) * b
+    # Experts stored at their own precision (MoESpec.expert_bytes_per_param).
     return (L_moe / PP) * (
-        P_attn_dev + (3 * H * I_moe * N_exp / d_exp_moe) * f_touched
-    ) * b
+        P_attn_dev * b + (3 * H * I_moe * N_exp / d_exp_moe) * f_touched * model.expert_bytes()
+    )
 
 
 def embedding_bytes(model: LlmModelSpec, partition: PartitionSpec, *, resident: bool = False) -> float:

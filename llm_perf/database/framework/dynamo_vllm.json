@@ -25,5 +25,7 @@
   "tp_ep_layout": "co_located",
   "kernel_overlap_factor": 1.0,
   "c_seq_us": 5.0,
-  "seq_overlap_factor": 1.0
+  "seq_overlap_factor": 1.0,
+  "ep_dispatch_shared_experts": false,
+  "_comment_ep_dispatch_shared_experts": "vLLM (vllm-project/vllm@bf3c0e8, model_executor/models/deepseek_v2.py and layers/fused_moe/runner/shared_experts.py): the shared expert is a separate MLP, top_k = num_experts_per_tok (routed only), computed on the token's own rank and overlapped with dispatch / combine. That is the NVIDIA path; an optional ROCm (AITER) path fuses the shared expert into the routed kernel and was not traced through the all-to-all. Dynamo serves that engine unchanged. So only the k_active - n_shared_experts routed copies are dispatched and combined. DeepSeek's own decode deployment does send the shared expert (arXiv:2412.19437, section 3.4.2), which is the library default."
 }

@@ -173,6 +173,17 @@ class FrameworkSpec:
     # the combine is as wide as the dispatch.
     ep_combine_bytes_per_elem: Optional[float] = None
 
+    # Whether a model's shared experts (MoESpec.n_shared_experts) travel in
+    # the expert all-to-all. True (default, the previous behaviour): every one
+    # of the k_active experts is a dispatched copy, as in DeepSeek's own
+    # decode deployment, which treats the shared expert as a routed one that
+    # every token selects (arXiv:2412.19437, section 3.4.2) and prices its
+    # all-to-all with 9 experts per token (arXiv:2505.09343, section 2.3.2).
+    # False: the shared experts run on the token's own rank and only the
+    # k_active - n_shared_experts routed copies are dispatched and combined.
+    # Payloads only; compute, weights and the collective counts are unchanged.
+    ep_dispatch_shared_experts: bool = True
+
     # Dual micro-batch overlap (DeepSeek-V3 report, arXiv:2412.19437, section
     # 3.4): a device group splits the sequences of a stage pass into two
     # micro-batches and runs them interleaved, so that the exchanges of one

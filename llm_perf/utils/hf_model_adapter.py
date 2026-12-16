@@ -317,14 +317,18 @@ def _extract_moe_dict(cfg: Dict[str, Any], L: int) -> Optional[Dict[str, Any]]:
             f"{'the experts-per-token count' if k_active is None else 'an expert width'}; "
             "refusing to convert it as a dense model"
         )
-    k_active += int(tc.get("n_shared_experts") or 0)
+    n_shared = int(tc.get("n_shared_experts") or 0)
+    k_active += n_shared
     n_dense = int(tc.get("first_k_dense_replace") or 0)
-    return {
+    out = {
         "n_experts": n_experts,
         "k_active": k_active,
         "I_moe": I_moe,
         "n_moe_layers": max(0, L - n_dense),
     }
+    if n_shared:
+        out["n_shared_experts"] = n_shared   # of k_active; the expert all-to-all may leave them out
+    return out
 
 
 # ---------------------------------------------------------------------------

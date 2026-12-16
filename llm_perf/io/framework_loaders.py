@@ -196,6 +196,7 @@ def framework_spec_from_json_dict(cfg: Dict[str, Any]) -> FrameworkSpec:
         host_per_group=bool(cfg.get("host_per_group", _defaults.host_per_group)),
         n_redundant_experts=int(cfg.get("n_redundant_experts", _defaults.n_redundant_experts)),
         ep_combine_bytes_per_elem=_combine_width(cfg),
+        ep_dispatch_shared_experts=bool(cfg.get("ep_dispatch_shared_experts", _defaults.ep_dispatch_shared_experts)),
         microbatch_overlap_factor=_unit_fraction(cfg, "microbatch_overlap_factor", _defaults.microbatch_overlap_factor),
         mla_mode=mla_mode,
         inc_enabled=bool(cfg.get("inc_enabled", _defaults.inc_enabled)),

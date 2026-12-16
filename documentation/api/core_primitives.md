@@ -51,6 +51,10 @@ Four conditions: attention is head-sharded (`attention_mode == "tp"`) in its seq
 
 Expert slots of a deployment: the model's experts plus the framework's redundant copies (`FrameworkSpec.n_redundant_experts`). 1 for a dense model. Expert weights held, the bound on EP and the touched fraction of a device's experts are counted in slots; the router still scores the model's own experts.
 
+### `dispatched_experts(model, framework: FrameworkSpec) -> int`
+
+Copies of a token the expert all-to-all moves: `k_active`, or only the routed `k_active - n_shared_experts` when the stack runs shared experts on the token's own rank (`FrameworkSpec.ep_dispatch_shared_experts` False). 1 for a dense model.
+
 ### `D_attn(partition: PartitionSpec, framework: FrameworkSpec) -> int`
 
 Effective per-device divisor for attention weights (Q/K/V/O).
@@ -268,7 +272,9 @@ where `attn_per_device` is the per-device per-layer attention parameter count fr
 
 Per-device weight footprint (M\_θ) for the MoE-layer slice.
 
-    M_theta_moe = (L_moe / PP) · (attn_per_device + 3HI_moe·N_exp/D_exp) · b
+    M_theta_moe = (L_moe / PP) · (attn_per_device · b + 3HI_moe·N_exp/D_exp · b_exp)
+
+with b\_exp = `model.expert_bytes()` (the experts' own precision when `MoESpec.expert_bytes_per_param` is set, else b).
 
 This is the *maximum resident set* required in HBM — every expert weight must be held even if a given step touches only some of them (the next step may select any expert). For per-step **traffic** (bytes loaded into the compute pipeline this step), use `moe_weight_traffic_bytes(...)` which applies the expectation-of- touched-experts correction.
 

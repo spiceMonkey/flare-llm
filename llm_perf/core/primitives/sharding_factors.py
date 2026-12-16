@@ -95,6 +95,18 @@ def expert_slots(model, framework: FrameworkSpec) -> int:
     return max(1, model.moe.n_experts) + max(0, int(getattr(framework, "n_redundant_experts", 0)))
 
 
+def dispatched_experts(model, framework: FrameworkSpec) -> int:
+    """Copies of a token the expert all-to-all moves: `k_active`, or only the
+    routed `k_active - n_shared_experts` when the stack runs shared experts on
+    the token's own rank (`FrameworkSpec.ep_dispatch_shared_experts` False).
+    1 for a dense model."""
+    if model.moe is None:
+        return 1
+    if getattr(framework, "ep_dispatch_shared_experts", True):
+        return model.moe.k_active
+    return model.moe.k_routed
+
+
 def D_attn(partition: PartitionSpec, framework: FrameworkSpec) -> int:
     """Effective per-device divisor for attention weights (Q/K/V/O).
 

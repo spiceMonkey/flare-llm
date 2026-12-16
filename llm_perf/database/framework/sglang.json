@@ -23,5 +23,7 @@
   "kernel_overlap_factor": 0.3,
   "c_seq_us": 40.0,
   "seq_overlap_factor": 0.0,
+  "ep_dispatch_shared_experts": false,
+  "_comment_ep_dispatch_shared_experts": "SGLang (sgl-project/sglang@17e1daa, python/sglang/srt/models/deepseek_v2.py): the DeepEP path runs the shared expert locally (forward_deepep: shared_output = self._forward_shared_experts(hidden_states), on an alternate stream) and keeps shared-expert fusion off with DeepEP by default; the opt-in fusion routes the shared expert to the home rank, and only the opt-in --enable-waterfill dispatches it remotely (DeepSeek's scheme). So only the k_active - n_shared_experts routed copies are dispatched and combined. DeepSeek's own decode deployment does send the shared expert (arXiv:2412.19437, section 3.4.2), which is the library default.",
   "_comment": "The kernel-launch time is 6 microseconds, fitted on one measured setup (DeepSeek-R1 on B200, three cuts, 18 points); the earlier 10 was an unmeasured starting value that put the launch floor alone above the measured step at batch 1. That fit also gives host work of about 160 microseconds per sequence for that setup, well above the 40 kept here as the stack's starting point; a fit to measurement is per setup."
 }

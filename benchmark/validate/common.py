@@ -50,6 +50,13 @@ CALIBRATION_FILES = (
 )
 
 
+def with_precision(model, bytes_per_param: float):
+    """The model with every weight at the measured run's precision, the routed experts included (a model JSON
+    may store its experts at their own released width; a validator states the precision of the checkpoint it
+    compares with). See `LlmModelSpec.with_weight_precision`."""
+    return model.with_weight_precision(bytes_per_param)
+
+
 def calibration_presets() -> dict:
     """Every setup's fitted constants: `calibration.json`, plus `calibration_local.json` when it is present."""
     presets: dict = {}
@@ -311,7 +318,7 @@ def run_framework(
 
     m = load_model_from_db(model)
     if bytes_per_param is not None:
-        m = dataclasses.replace(m, bytes_per_param=bytes_per_param)
+        m = with_precision(m, bytes_per_param)
     s = system_with_eta(load_system_from_db(system_id), num_devices=num_devices,
                         flops_eta=flops_eta, bw_eta=bw_eta)
     p = PartitionSpec(PP=PP, TP=TP, EP=EP, SP=SP)
@@ -337,6 +344,10 @@ def run_framework(
         # pareto_vs_mem_alpha*) construct their own FrameworkSpec with
         # `inc_enabled=True` and explicit `tp_algorithm_decode="auto"`.
         inc_enabled=False,
+        # ep_dispatch_shared_experts stays at its default (True, shared experts sent like routed ones), which is
+        # what the constants in calibration.json were fitted with; the stack JSONs set False. Run with False on
+        # 2026-12-16 the summaries moved by at most half a point of mean error (Kimi overall 12.2% -> 12.3%).
+        # Change it together with a refit.
     )
     if kernel_launch_us is not None:
         fw_kwargs["kernel_launch_us"] = kernel_launch_us
