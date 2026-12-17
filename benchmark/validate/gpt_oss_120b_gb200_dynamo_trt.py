@@ -30,7 +30,7 @@ TP, EP, NUM = 4, 1, 4
 
 # Calibration is per setup (model, hardware, serving stack). Four constants,
 # fitted by least mean absolute error on the seven points of the ISL 1024 cut
-# (bw_eta and c_seq refit on 2026-11-17 on the decoding batch, see below):
+# (bw_eta, c_seq and kernel_overlap_factor refit on 2026-12-16, see below):
 #   bw_eta                 multiplies the memory bandwidth, on top of the 0.7
 #                          sustained fraction the GB200 system spec carries;
 #   c_seq                  host work per sequence per step (microseconds);
@@ -48,7 +48,16 @@ TP, EP, NUM = 4, 1, 4
 # (seq_overlap_factor = 0).
 # The batch is the number of requests decoding on the replica, not the client
 # concurrency (common.load_measured: concurrency x decoding share / workers).
-# On that batch the fitted cut scores 5.6% and the held-out ISL 8192 cut 6.3%.
+# On that batch the fitted cut scored 5.6% and the held-out ISL 8192 cut 6.3%.
+# Refit on 2026-12-16 after the model file took the released precision (MXFP4
+# experts at 4.25 bits, bf16 attention, vocabulary and cache, bf16 compute peak;
+# before, everything was priced at 4 bits): bw_eta 0.98, c_seq 11.0,
+# kernel_overlap_factor 0.58, c_orch kept at 0 (freeing it lands next to zero at
+# a worse fitted error, 6.8%, though that fit, with bw_eta 1.36, scores 5.7% on
+# the held-out cut; the fit is chosen on the fitted cut alone, as before). The fitted cut scores 6.6% (largest 18.1% high, at B = 1)
+# and the held-out ISL 8192 cut 6.7% (largest 12.1% high, at B = 192); the old
+# constants on the new pricing gave 11.4% and 13.0%.
+# sandbox/validation_plots/refit_gpt_oss_2026_12.py records the fit.
 # The constants are read from calibration.json (shared with the MCP server's calibration presets);
 # the note above says how they were fitted.
 from common import calibration  # noqa: E402

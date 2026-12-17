@@ -44,13 +44,13 @@
    "bytes_per_param": null,
    "status": "fitted",
    "flops_eta": 1.0,
-   "bw_eta": 0.79,
+   "bw_eta": 0.98,
    "framework": {
-    "c_seq_us": 10.1,
+    "c_seq_us": 11.0,
     "kernel_launch_us": 4.0,
     "c_orch_us": 0.0,
     "seq_overlap_factor": 0.0,
-    "kernel_overlap_factor": 0.55,
+    "kernel_overlap_factor": 0.58,
     "inc_enabled": false
    },
    "validated_layouts": [
@@ -59,7 +59,7 @@
      "tp_ep_layout": "orthogonal"
     }
    ],
-   "fit": "Fitted on one cut: 5.6%; 6.3% on the held-out ISL 8192 cut.",
+   "fit": "Refit 2026-12-16 after the model file took the released precision (MXFP4 experts, bf16 elsewhere): 6.6% on the fitted cut; 6.7% on the held-out ISL 8192 cut.",
    "validator": "benchmark/validate/gpt_oss_120b_gb200_dynamo_trt.py"
   }
  }

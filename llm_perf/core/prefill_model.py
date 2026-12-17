@@ -336,11 +336,17 @@ def compute_prefill_comm(
             msg_EP = k_active * (tokens / g_TP) * H * b
         else:
             msg_EP = k_active * tokens * H * b
+        # A dispatch at its own width (a quantized dispatch carries its
+        # scales); a combine at its own width (expert outputs returned at a
+        # wider format than expert inputs are sent), else as wide as the
+        # dispatch. `t_EP` stays the dispatch.
+        b_disp = fw.ep_dispatch_bytes_per_elem or b
+        if b_disp != b:
+            msg_EP = msg_EP * (b_disp / b)
         t_EP = _cost("EP", "moe_a2a", msg_EP, g_EP, alg=ep_algorithm)
-        # A combine at its own width (see decode_model.compute_comm).
         b_comb = fw.ep_combine_bytes_per_elem
-        if b_comb and b_comb != b:
-            t_EP_comb = _cost("EP", "moe_a2a", msg_EP * (b_comb / b), g_EP, alg=ep_algorithm)
+        if b_comb and b_comb != b_disp:
+            t_EP_comb = _cost("EP", "moe_a2a", msg_EP * (b_comb / b_disp), g_EP, alg=ep_algorithm)
         else:
             t_EP_comb = t_EP
     else:

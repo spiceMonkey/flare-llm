@@ -23,6 +23,7 @@ identifiers in InferenceX measurement metadata. See
 `§5` (collective algorithms), `§6` (overlap composition).
 """
 
+import math
 from dataclasses import dataclass, field
 from typing import Dict, Optional
 
@@ -164,14 +165,26 @@ class FrameworkSpec:
     n_redundant_experts: int = 0
 
     # Width of the MoE combine, in bytes per exchanged value, when it differs
-    # from the dispatch. The dispatch (and every other activation payload) is
-    # priced at the model's activation width; a stack that returns expert
+    # from the dispatch. The dispatch (unless ep_dispatch_bytes_per_elem says
+    # otherwise) and every other activation payload are priced at the model's
+    # activation width; a stack that returns expert
     # outputs at a wider format than it sends expert inputs sets this. DeepEP
     # dispatches at 8 bits and combines at 16 (arXiv:2505.09343, section
     # 2.3.2: "(1 Byte + 2 Bytes) x 32 x 9 x 7K"). Half of the
     # `n_EP_collectives` calls of a MoE layer are combines. None (default):
     # the combine is as wide as the dispatch.
     ep_combine_bytes_per_elem: Optional[float] = None
+
+    # Width of the MoE dispatch, in bytes per exchanged value, when it differs
+    # from the model's activation width: a quantized dispatch carries its
+    # scales. DeepSeek's FP8 recipe scales activations per token per 128
+    # channels (arXiv:2412.19437, section 3.3.2) and dispatches them in FP8
+    # (section 3.3.3); DeepGEMM takes those scales as FP32 on SM90 and as
+    # packed UE8M0 on SM100 (DeepGEMM README, "Notices"). So 1 + 4/128 =
+    # 1.03125 for one FP32 scale per 128 values, 1 + 1/128 = 1.0078125 for
+    # UE8M0. None (default): the model's activation width. A combine left at
+    # None is as wide as the dispatch.
+    ep_dispatch_bytes_per_elem: Optional[float] = None
 
     # Whether a model's shared experts (MoESpec.n_shared_experts) travel in
     # the expert all-to-all. True (default, the previous behaviour): every one
@@ -347,6 +360,17 @@ class FrameworkSpec:
     # Production CUDA-Graph stacks (TRT-LLM / SGLang) typically achieve
     # 0.4–0.7 in steady-state decode; eager-mode stacks see ~0.0–0.3.
     comm_overlap_factor: float = 0.0
+
+    def __post_init__(self) -> None:
+        # The calculators read an exchange width as `width or b`, so a zero
+        # would silently price the activation width; refuse it here, which
+        # also covers dataclasses.replace (MCP overrides, sweeps).
+        for name in ("ep_dispatch_bytes_per_elem", "ep_combine_bytes_per_elem"):
+            v = getattr(self, name)
+            if v is None:
+                continue
+            if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) or v <= 0:
+                raise ValueError(f"FrameworkSpec.{name} must be a positive number or None, got {v!r}")
 
     @classmethod
     def default(cls) -> "FrameworkSpec":

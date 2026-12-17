@@ -68,6 +68,7 @@ def optimize_collective_algorithms(
     k_active = dispatched_experts(model, framework)   # the payload the calculators price
     H = model.H
     b = model.act_bytes()   # collective payloads are activations
+    b_ep = framework.ep_dispatch_bytes_per_elem or b   # the dispatch at its own width, as the calculators price it
     inc_enabled = framework.inc_enabled
     align_policy = framework.torus_align_policy.lower()
 
@@ -96,7 +97,7 @@ def optimize_collective_algorithms(
             op="moe_a2a",
             # Scatter-direct dispatch under DP-attention sends each rank's own
             # share of the batch, as compute_comm prices it.
-            M=(max(1.0, mb_decode / G_TP(partition)) if scatter_direct(partition, framework) else mb_decode) * k_active * H * b,
+            M=(max(1.0, mb_decode / G_TP(partition)) if scatter_direct(partition, framework) else mb_decode) * k_active * H * b_ep,
             G=G_EP(partition),
             inc_enabled=inc_enabled,
             align_policy=align_policy,
@@ -127,7 +128,7 @@ def optimize_collective_algorithms(
             op="moe_a2a",
             # Scatter-direct: a rank's own share, at least one whole request.
             M=(max(tokens_prefill / G_TP(partition), tuner.S_input) if scatter_direct(partition, framework)
-               else tokens_prefill) * k_active * H * b,
+               else tokens_prefill) * k_active * H * b_ep,
             G=G_EP(partition),
             inc_enabled=inc_enabled,
             align_policy=align_policy,

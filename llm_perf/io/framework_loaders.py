@@ -47,6 +47,17 @@ def _unit_fraction(cfg: Dict[str, Any], key: str, default: float) -> float:
     return v
 
 
+def _exchange_width(cfg: dict, key: str):
+    """An all-to-all width field: None (the default width) or a positive number of bytes."""
+    v = cfg.get(key)
+    if v is None:
+        return None
+    v = float(v)
+    if not v > 0:
+        raise ValueError(f"framework configuration: {key!r} must be positive, got {v}")
+    return v
+
+
 def _combine_width(cfg: Dict[str, Any]):
     """`ep_combine_bytes_per_elem`: None (as wide as the dispatch) or a positive number of bytes."""
     v = cfg.get("ep_combine_bytes_per_elem")
@@ -203,6 +214,7 @@ def framework_spec_from_json_dict(cfg: Dict[str, Any]) -> FrameworkSpec:
         host_per_group=bool(cfg.get("host_per_group", _defaults.host_per_group)),
         n_redundant_experts=int(cfg.get("n_redundant_experts", _defaults.n_redundant_experts)),
         ep_combine_bytes_per_elem=_combine_width(cfg),
+        ep_dispatch_bytes_per_elem=_exchange_width(cfg, "ep_dispatch_bytes_per_elem"),
         ep_dispatch_shared_experts=bool(cfg.get("ep_dispatch_shared_experts", _defaults.ep_dispatch_shared_experts)),
         shared_expert_split=shared_expert_split,
         microbatch_overlap_factor=_unit_fraction(cfg, "microbatch_overlap_factor", _defaults.microbatch_overlap_factor),

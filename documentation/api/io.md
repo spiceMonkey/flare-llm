@@ -262,6 +262,6 @@ Used to parameterize multibox templates (b200.multibox, b300.multibox, h100.mult
 
 Apply nameplate-to-sustained discount factors and override device count.
 
-`flops_eta ∈ (0, 1]` scales `device.peak_flops_TF` (effective compute peak). `bw_eta ∈ (0, 1]` scales every memory tier's `bandwidth_GBps` (and the legacy `hbm_bandwidth_GBps` field on single-tier devices). `num_devices` overrides the cluster size if provided. For multi-tier systems it also auto-resizes the outer fabric tier's `ports` to match (so `b200.multibox` template loads correctly at any GPU count). Returns a new SystemSpec; the original is not mutated.
+`flops_eta ∈ (0, 1]` scales `device.peak_flops_TF` (effective compute peak). `bw_eta > 0` scales every memory tier's `bandwidth_GBps` (and the legacy `hbm_bandwidth_GBps` field on single-tier devices). It multiplies the sustained fraction the system spec already carries (`hbm_eta_beta`), so a fitted value above 1 is legal when that fraction is conservative for a setup; the product should stay at or below nameplate. `num_devices` overrides the cluster size if provided. For multi-tier systems it also auto-resizes the outer fabric tier's `ports` to match (so `b200.multibox` template loads correctly at any GPU count). Returns a new SystemSpec; the original is not mutated.
 
 ---
