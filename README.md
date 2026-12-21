@@ -12,7 +12,7 @@ A five-stage roofline pipeline (memory → FLOPs → traffic → comm → latenc
 
 This README is a navigation guide; the methodology is published as the [Decode Modeling book](https://spicemonkey.github.io/flare-llm/) (see **Tutorial** below), starting with [decode](https://spicemonkey.github.io/flare-llm/decode.html); the end-to-end layer is in [phase and memory disaggregation](https://spicemonkey.github.io/flare-llm/disaggregation.html).
 
-**Overview slides:** [`documentation/flare_overview_slides.pdf`](documentation/flare_overview_slides.pdf) — an introductory slide deck on what FLARE models and what it leaves out: one decode step as a roofline, splitting a model across devices, software overhead, prefill and decode pools, caches in host memory and on flash, the check against InferenceX™ measurements, and a Pareto sweep as an example of exploring an architecture.
+**Overview slides:** [`documentation/flare_overview_slides.pdf`](documentation/flare_overview_slides.pdf) — a short introductory deck: FLARE's architecture (one decode step as a roofline), splitting a model and its KV cache across devices, electrical and optical networks, the check against InferenceX™ measurements, a Pareto sweep of link bandwidth and latency, and optical switching for MoE.
 
 **Tutorial:** [**Decode Modeling**](https://spicemonkey.github.io/flare-llm/) — a walkthrough of the decode-phase derivation (decode + attention + memory hierarchy + 3D-stacked DRAM) and the serving layer above it (KV cache management, framework overhead, SLO feasibility, phase and memory disaggregation), with a pointer to the upstream collective-communication tutorial.
 
