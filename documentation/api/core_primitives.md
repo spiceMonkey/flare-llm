@@ -825,20 +825,20 @@ Hierarchical AR composition — ``03\_hierarchical\_topologies.md`` §2.1.
 
     AR ≡ inner RS → outer sub-AR → inner AG
 
-The outer sub-AR ships the *telescoped* payload ``M·L/N`` (M = per-rank full vector, L = number of outer groups, N = total ranks). Caller computes each phase cost using the per-tier (α, BW) and an algorithm of choice (ring, DBT, INC, torus dim-decomp, …).
+The outer sub-AR ships the *telescoped* payload ``M·R/N`` (M = per-rank full vector, R = number of outer groups, N = total ranks). Caller computes each phase cost using the per-tier (α, BW) and an algorithm of choice (ring, DBT, INC, torus dim-decomp, …).
 
 For convenience helpers, see ``hierarchical\_all\_reduce\_ring\_ring``.
 
-### `hierarchical_all_reduce_ring_ring(M: float, N: int, L: int, alpha_inner: float, bw_inner: float, alpha_outer: float, bw_outer: float) -> float`
+### `hierarchical_all_reduce_ring_ring(M: float, N: int, R: int, alpha_inner: float, bw_inner: float, alpha_outer: float, bw_outer: float) -> float`
 
 Hierarchical AR with ring at both tiers — ``03\_hierarchical\_topologies.md`` §2.1 (NVL72+IB SuperPOD case study).
 
-L outer groups × (N/L) inner ranks each. M is the per-rank full vector. Outer phase ships the telescoped payload ``M·L/N`` per the §2.1 derivation. Reduces to flat ring AR when ``L = 1`` or ``N = L``.
+R outer groups × (N/R) inner ranks each. M is the per-rank full vector. Outer phase ships the telescoped payload ``M·R/N`` per the §2.1 derivation. Reduces to flat ring AR when ``R = 1`` or ``N = R``.
 
-    α:  2(N/L - 1)·α_inner + 2(L - 1)·α_outer
-    BW: 2(N - L)/N · M/BW_inner + 2(L - 1)/N · M/BW_outer
+    α:  2(N/R - 1)·α_inner + 2(R - 1)·α_outer
+    BW: 2(N - R)/N · M/BW_inner + 2(R - 1)/N · M/BW_outer
 
-``L`` must divide ``N``.
+``R`` must divide ``N``.
 
 ### `hierarchical_all_gather(t_ag_outer: float, t_ag_inner: float) -> float`
 
@@ -846,12 +846,12 @@ Hierarchical AG composition — ``03\_hierarchical\_topologies.md`` §2.1 summar
 
     AG ≡ outer AG → inner AG
 
-The AG half of hierarchical AR. The outer phase gathers across the ``L`` groups first, while each rank still holds only its ``M/N`` shard, so the slow outer tier carries the telescoped payload ``M·L/N``; the inner phase
+The AG half of hierarchical AR. The outer phase gathers across the ``R`` groups first, while each rank still holds only its ``M/N`` shard, so the slow outer tier carries the telescoped payload ``M·R/N``; the inner phase
 then gathers the full ``M`` on the fast tier:
 
-    t = t_AG,outer(L, M·L/N) + t_AG,inner(N/L, M)
+    t = t_AG,outer(R, M·R/N) + t_AG,inner(N/R, M)
 
-(second argument = per-rank gathered output of that phase). Running the phases the other way round is still correct but ships ``(L-1)/L · M`` over the outer tier.
+(second argument = per-rank gathered output of that phase). Running the phases the other way round is still correct but ships ``(R-1)/R · M`` over the outer tier.
 
 ### `hierarchical_reduce_scatter(t_rs_inner: float, t_rs_outer: float) -> float`
 
@@ -859,25 +859,25 @@ Hierarchical RS composition — ``03\_hierarchical\_topologies.md`` §2.1.
 
     RS ≡ inner RS → outer RS
 
-The RS half of hierarchical AR (time-reverse of hierarchical AG): the inner phase shrinks each rank's holding from ``M`` to ``M·L/N`` on the
+The RS half of hierarchical AR (time-reverse of hierarchical AG): the inner phase shrinks each rank's holding from ``M`` to ``M·R/N`` on the
 fast tier before anything crosses the outer tier:
 
-    t = t_RS,inner(N/L, M) + t_RS,outer(L, M·L/N)
+    t = t_RS,inner(N/R, M) + t_RS,outer(R, M·R/N)
 
-### `hierarchical_all_gather_ring_ring(M: float, N: int, L: int, alpha_inner: float, bw_inner: float, alpha_outer: float, bw_outer: float) -> float`
+### `hierarchical_all_gather_ring_ring(M: float, N: int, R: int, alpha_inner: float, bw_inner: float, alpha_outer: float, bw_outer: float) -> float`
 
 Hierarchical AG with ring at both tiers — ``03\_hierarchical\_topologies.md`` §2.1.
 
-    α:  (N/L - 1)·α_inner + (L - 1)·α_outer
-    BW: (N - L)/N · M/BW_inner + (L - 1)/N · M/BW_outer
+    α:  (N/R - 1)·α_inner + (R - 1)·α_outer
+    BW: (N - R)/N · M/BW_inner + (R - 1)/N · M/BW_outer
 
-M is the per-rank gathered output. Exactly half of ``hierarchical\_all\_reduce\_ring\_ring``; reduces to flat ring AG when ``L = 1`` or ``N = L``. ``L`` must divide ``N``.
+M is the per-rank gathered output. Exactly half of ``hierarchical\_all\_reduce\_ring\_ring``; reduces to flat ring AG when ``R = 1`` or ``N = R``. ``R`` must divide ``N``.
 
-### `hierarchical_reduce_scatter_ring_ring(M: float, N: int, L: int, alpha_inner: float, bw_inner: float, alpha_outer: float, bw_outer: float) -> float`
+### `hierarchical_reduce_scatter_ring_ring(M: float, N: int, R: int, alpha_inner: float, bw_inner: float, alpha_outer: float, bw_outer: float) -> float`
 
 Hierarchical RS with ring at both tiers — ``03\_hierarchical\_topologies.md`` §2.1.
 
-Time-reverse of ``hierarchical\_all\_gather\_ring\_ring``; same cost. M is the per-rank pre-scatter input. ``L`` must divide ``N``.
+Time-reverse of ``hierarchical\_all\_gather\_ring\_ring``; same cost. M is the per-rank pre-scatter input. ``R`` must divide ``N``.
 
 ### `circuit_bw(ports: int, port_bw_Bps: float, wired: int, used: int=1, sharers: int=1, cap_Bps: Optional[float]=None) -> float`
 

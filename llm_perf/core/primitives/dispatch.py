@@ -740,7 +740,7 @@ def _hierarchical_crossbar_cost(
         # mirrored `hierarchical_all_gather_ring_ring`). M = per-rank gathered
         # output. The outer phase runs first, while each rank still holds
         # only its own shard, so the slow tier carries the small payload:
-        # L ranks (one per group) gather M·L/N = M / G_inner. The inner phase
+        # R ranks (one per group) gather M·R/N = M / G_inner. The inner phase
         # then gathers the full M on the fast tier.
         t_outer = outer_ag(
             M / G_inner, L, alpha_outer_s, bw_outer_Bps
