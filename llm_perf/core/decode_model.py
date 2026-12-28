@@ -33,6 +33,7 @@ from .memory_placement import (
     t_mem_from_placement,
     weights_seconds_per_byte,
 )
+from .primitives.sharding_factors import router_rank_tokens
 from .primitives.sharding_factors import scatter_direct as is_scatter_direct
 from .primitives.sharding_factors import tp_scatter as is_tp_scatter
 from .primitives.sharding_factors import expert_slots
@@ -41,6 +42,7 @@ from .primitives import (
     attn_proj_flops_per_token,
     ffn_flops_per_token,
     moe_expert_flops_per_token,
+    moe_router_flops_per_token,
     dense_weight_bytes,
     moe_weight_bytes,
     embedding_bytes,
@@ -351,6 +353,8 @@ def compute_flops(
     # - FFN (dense FFN + MoE FFN + MoE router): unaffected by the
     #   attention mode — each rank processes all B tokens through its
     #   D_exp-sharded FFN / expert set, so per-step = B × per-token.
+    #   One exception: where a rank dispatches only its own tokens (the
+    #   scatter patterns), it runs the router gate on those tokens only.
     F_attn_proj_per_token = attn_proj_flops_per_token(model, partition, framework)
     F_ffn_per_token = ffn_flops_per_token(model, partition, framework)
     if model.mla is not None:
@@ -398,6 +402,9 @@ def compute_flops(
             + Bg * F_home_ffn_per_token
             + B * F_moe_expert_per_token
         )
+    B_router = router_rank_tokens(Bg, 1.0, partition, framework)
+    if B_router != Bg:
+        F_step_device -= (Bg - B_router) * moe_router_flops_per_token(model, partition)
     F_step_device = n_ov * F_step_device * q_tokens
 
     return FlopsResults(
@@ -1015,6 +1022,9 @@ def compute_latency(
     F_token_slope = flops.F_token_device
     if framework.attention_mode == "dp" and partition.TP > 1:
         F_token_slope -= attn_proj_flops_per_token(model, partition, framework) * (1.0 - 1.0 / partition.TP)
+    # Likewise the router gate where a rank dispatches only its own tokens.
+    if is_scatter_direct(partition, framework) or is_tp_scatter(partition, framework):
+        F_token_slope -= moe_router_flops_per_token(model, partition) * (1.0 - 1.0 / partition.TP)
     if d_batch == 1:
         F_slope = F_token_slope
         T_kv_slope = traffic.T_kv_token

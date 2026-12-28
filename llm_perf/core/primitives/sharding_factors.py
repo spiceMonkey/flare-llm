@@ -84,6 +84,26 @@ def tp_scatter(partition: PartitionSpec, framework: FrameworkSpec) -> bool:
             and framework.attention_mode == "tp" and overlaid(partition, framework))
 
 
+def router_rank_tokens(tokens: float, per_sequence: float, partition: PartitionSpec, framework: FrameworkSpec) -> float:
+    """Tokens one device scores with the MoE router gate, of the `tokens` its device group
+    carries in a pass (`per_sequence` of them per sequence: 1 in decode, the prompt or
+    chunk length in prefill).
+
+    A device scores the tokens it dispatches, so this follows the token count of the MoE
+    all-to-all payload (decode.md §5.2). The one difference is the floor of one token in a
+    prefill pass shorter than TP tokens, where the payload has none. Under the two scatter patterns a device
+    dispatches only its own tokens: `tokens / TP`, floored at one whole sequence under
+    DP-attention (`scatter_direct`: a rank holds whole sequences) and at one token under
+    sequence-parallel TP-attention (`tp_scatter`). Everywhere else the gather pattern
+    puts every token of the group on every device, and each scores all of them.
+    """
+    if scatter_direct(partition, framework):
+        return max(tokens / partition.TP, min(tokens, per_sequence))
+    if tp_scatter(partition, framework):
+        return max(tokens / partition.TP, min(tokens, 1.0))
+    return tokens
+
+
 def expert_slots(model, framework: FrameworkSpec) -> int:
     """Expert slots of a deployment: the model's experts plus the framework's
     redundant copies (`FrameworkSpec.n_redundant_experts`). 1 for a dense

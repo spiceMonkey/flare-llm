@@ -47,6 +47,12 @@ True when a MoE layer dispatches per-rank tokens under TP-attention.
 
 Four conditions: attention is head-sharded (`attention_mode == "tp"`) in its sequence-parallel form (`tp_sequence_parallel`: a reduce-scatter after the block leaves each TP rank with 1/G\_TP of the group's tokens), the stack dispatches per-rank token counts (`moe_a2a_pattern == "scatter"`), and every device holds whole experts (the overlaid layout). The layer then prices one all-reduce equivalent (reduce-scatter + all-gather) instead of two all-reduces, and the dispatch carries B\_g / G\_TP tokens per rank. The DP-attention counterpart is `scatter_direct`.
 
+### `router_rank_tokens(tokens: float, per_sequence: float, partition: PartitionSpec, framework: FrameworkSpec) -> float`
+
+Tokens one device scores with the MoE router gate, of the `tokens` its device group carries in a pass (`per_sequence` of them per sequence: 1 in decode, the prompt or chunk length in prefill).
+
+A device scores the tokens it dispatches, so this follows the token count of the MoE all-to-all payload (decode.md §5.2). The one difference is the floor of one token in a prefill pass shorter than TP tokens, where the payload has none. Under the two scatter patterns a device dispatches only its own tokens: `tokens / TP`, floored at one whole sequence under DP-attention (`scatter_direct`: a rank holds whole sequences) and at one token under sequence-parallel TP-attention (`tp_scatter`). Everywhere else the gather pattern puts every token of the group on every device, and each scores all of them.
+
 ### `expert_slots(model, framework: FrameworkSpec) -> int`
 
 Expert slots of a deployment: the model's experts plus the framework's redundant copies (`FrameworkSpec.n_redundant_experts`). 1 for a dense model. Expert weights held, the bound on EP and the touched fraction of a device's experts are counted in slots; the router still scores the model's own experts.
@@ -387,8 +393,8 @@ Other terms unchanged:
 TP-sharded (no EP axis to overlap on dense).
 - 6HkI\_moe/D\_exp — MoE FFN: k active experts per token, sharded by D\_exp
 (= TP*EP under orthogonal tp\_ep\_layout, EP under co-located).
-- 2HN\_exp — MoE router gate GEMM (H → N\_exp), unsharded
-(see decode.md §3.4).
+- 2HN\_exp — MoE router gate GEMM (H → N\_exp), unsharded per token
+(see decode.md §3.4). How many tokens a device scores depends on the dispatch pattern: `sharding_factors.router_rank_tokens`.
 
 Attention score / value FLOPs are NOT in this primitive because the shape differs by phase: decode sees 4·S·H/(D\_kv·SP) per token (fixed S), prefill sees 4·S²·H/(D\_kv·SP) per *pass*. Callers add phase-specific attention inline (using `mla_score_value_flops_per_layer_per_device` for MLA models).
 
@@ -411,6 +417,12 @@ Returns dense-FFN + MoE-routed-FFN + MoE-router-gate compute, summed across L la
 Per-device per-token expert-FFN FLOPs alone, all MoE layers.
 
 The slice of `ffn_flops_per_token` that scales with the *whole* replica batch: tokens from every device group are routed across all expert shards, so each shard sees `k_active / D_exp` of every token. The remainder of `ffn_flops_per_token` (dense FFN and the router gate) is computed on a token's home group and scales with the group batch. Returns 0.0 for dense-only models.
+
+### `moe_router_flops_per_token(model: LlmModelSpec, partition: PartitionSpec) -> float`
+
+FLOPs of the router gate (H -> N\_exp) for one token, all MoE layers of a stage.
+
+Part of `ffn_flops_per_token`. A caller that multiplies that by the tokens of a device group takes this back for the tokens the device does not score (`sharding_factors.router_rank_tokens`). Returns 0.0 for dense-only models.
 
 ### `linear_flops_per_token(model: LlmModelSpec, partition: PartitionSpec, framework: FrameworkSpec) -> float`
 

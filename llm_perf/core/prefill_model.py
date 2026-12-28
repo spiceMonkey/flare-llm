@@ -10,6 +10,7 @@ from ..specs.tuner_spec import TuningSpec
 from ..utils import GB_TO_BYTES, TB_TO_FLOPS
 from .decode_model import _eta_TC_at_mb, _eta_beta_at_B, effective_peak_flops_TF
 from .memory_placement import resolve_placement, t_mem_from_placement
+from .primitives.sharding_factors import router_rank_tokens
 from .primitives.sharding_factors import scatter_direct as is_scatter_direct
 from .primitives.sharding_factors import tp_scatter as is_tp_scatter
 from .primitives.sharding_factors import expert_slots
@@ -37,6 +38,7 @@ from .primitives import (
     attn_rank_batch,
     kv_batch,
     moe_expert_flops_per_token,
+    moe_router_flops_per_token,
 )
 
 
@@ -96,6 +98,13 @@ class PrefillLatencyResults:
 # Prefill FLOPs (prefill.md §1)
 # ────────────────────────────────────────────────────────────
 
+def _router_flops_not_run(model: LlmModelSpec, partition: PartitionSpec, fw: FrameworkSpec, tokens: float, per_request: float) -> float:
+    """Router-gate FLOPs that a per-token count over the group's `tokens` includes and one
+    device does not run: it scores only the tokens it dispatches. 0 under the gather pattern."""
+    own = router_rank_tokens(tokens, per_request, partition, fw)
+    return 0.0 if own == tokens else (tokens - own) * moe_router_flops_per_token(model, partition)
+
+
 def compute_prefill_flops(
     model: LlmModelSpec,
     partition: PartitionSpec,
@@ -119,7 +128,7 @@ def compute_prefill_flops(
     I_dense = model.I_dense
 
     # Linear FLOPs for the full pass: per-token contribution × S_input tokens
-    F_linear_device = linear_flops_per_token(model, partition, fw) * S
+    F_linear_device = linear_flops_per_token(model, partition, fw) * S - _router_flops_not_run(model, partition, fw, S, S)
 
     # Attention FLOPs (score + value, per pass: per-token form scaled by S
     # query positions). GQA / MHA: 4·S²·H per layer / (D_kv·SP). MLA:
@@ -584,7 +593,7 @@ def compute_prefill_latency(
         # divisor here.
         F_attn_proj_pp = attn_proj_flops_per_token(model, partition, fw) * S
         F_ffn_pp = ffn_flops_per_token(model, partition, fw) * S
-        F_attn_sv_pp = flops.F_prefill_device - F_attn_proj_pp - F_ffn_pp
+        F_attn_sv_pp = flops.F_prefill_device - F_attn_proj_pp - F_ffn_pp + _router_flops_not_run(model, partition, fw, S, S)
 
         def _batched_pass(B_pass):
             """Local time and collective time of one pass over `B_pass` requests on one stage."""
@@ -610,6 +619,7 @@ def compute_prefill_latency(
                     + Bg_pf * (F_ffn_pp - F_moe_expert_pp)
                     + B_pass * F_moe_expert_pp
                 )
+            F_batched_total -= _router_flops_not_run(model, partition, fw, Bg_pf * S, S)
             t_batched_compute = F_batched_total / R_gpu
             # η_TC at the batched payload (already computed above using B_pf · S).
             t_batched_compute_eff = t_batched_compute / eta_TC if eta_TC > 0 else float("inf")
@@ -654,7 +664,7 @@ def compute_prefill_latency(
         # which is fewer than C unless C divides S; a chunk size above the
         # prompt length is one chunk of S tokens.
         F_linear_per_token = linear_flops_per_token(model, partition, fw)
-        F_linear_per_chunk = F_linear_per_token * C
+        F_linear_per_chunk = F_linear_per_token * C - _router_flops_not_run(model, partition, fw, C, C)
 
         # Weight traffic per chunk (same each chunk — full weight read)
         T_theta_chunk = traffic.T_theta_device
@@ -698,7 +708,8 @@ def compute_prefill_latency(
             else:
                 F_attn_chunk_k = (L / PP) * (4 * C_k * model.attn_tokens(S_attn_k) * model.H_q()) / (d_kv_pf * SP)
             F_attn_chunk_k *= f_dp
-            F_chunk_k = (F_linear_per_chunk if full else F_linear_per_token * C_k) + F_attn_chunk_k
+            F_linear_k = F_linear_per_chunk if full else F_linear_per_token * C_k - _router_flops_not_run(model, partition, fw, C_k, C_k)
+            F_chunk_k = F_linear_k + F_attn_chunk_k
 
             t_chunk_compute_k = F_chunk_k / R_gpu
 
@@ -829,7 +840,7 @@ def compute_suffix_prefill(
     PP, SP, L, H = partition.PP, partition.SP, model.L, model.H
     d_kv = D_kv(partition, fw)
 
-    F_linear = linear_flops_per_token(model, partition, fw) * C
+    F_linear = linear_flops_per_token(model, partition, fw) * C - _router_flops_not_run(model, partition, fw, C, C)
     S_attn = 2 * P + C
     if model.mla is not None:
         from .primitives.mla_flops import mla_score_value_flops_per_layer_per_device

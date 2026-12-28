@@ -73,6 +73,7 @@ from .linear_flops import (
     attn_proj_flops_per_token,
     ffn_flops_per_token,
     moe_expert_flops_per_token,
+    moe_router_flops_per_token,
     linear_flops_per_token,
 )
 from .mla_flops import (
@@ -160,6 +161,7 @@ __all__ = [
     "attn_proj_flops_per_token",
     "ffn_flops_per_token",
     "moe_expert_flops_per_token",
+    "moe_router_flops_per_token",
     "linear_flops_per_token",
     "mla_proj_flops_per_layer_per_device",
     "mla_score_value_flops_per_layer_per_device",

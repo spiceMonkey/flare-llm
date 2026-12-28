@@ -24,8 +24,9 @@ Other terms unchanged:
   TP-sharded (no EP axis to overlap on dense).
 - 6HkI_moe/D_exp — MoE FFN: k active experts per token, sharded by D_exp
   (= TP*EP under orthogonal tp_ep_layout, EP under co-located).
-- 2HN_exp — MoE router gate GEMM (H → N_exp), unsharded
-  (see decode.md §3.4).
+- 2HN_exp — MoE router gate GEMM (H → N_exp), unsharded per token
+  (see decode.md §3.4). How many tokens a device scores depends on the
+  dispatch pattern: `sharding_factors.router_rank_tokens`.
 
 Attention score / value FLOPs are NOT in this primitive because the
 shape differs by phase: decode sees 4·S·H/(D_kv·SP) per token (fixed S),
@@ -146,6 +147,19 @@ def moe_expert_flops_per_token(
     if model.moe.I_shared is not None:
         return (L_moe / partition.PP) * (6 * model.H * model.moe.active_width) / d_exp_moe
     return (L_moe / partition.PP) * (6 * model.H * model.moe.k_active * model.moe.I_moe) / d_exp_moe
+
+
+def moe_router_flops_per_token(model: LlmModelSpec, partition: PartitionSpec) -> float:
+    """FLOPs of the router gate (H -> N_exp) for one token, all MoE layers of a stage.
+
+    Part of `ffn_flops_per_token`. A caller that multiplies that by the tokens of a device
+    group takes this back for the tokens the device does not score
+    (`sharding_factors.router_rank_tokens`). Returns 0.0 for dense-only models.
+    """
+    if model.moe is None:
+        return 0.0
+    L_moe = model.moe.n_moe_layers if model.moe.n_moe_layers else model.L
+    return (L_moe / partition.PP) * 2 * model.H * max(1, model.moe.n_experts)
 
 
 def linear_flops_per_token(
