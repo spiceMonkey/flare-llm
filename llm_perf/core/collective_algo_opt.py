@@ -37,7 +37,7 @@ from ..specs.model_spec import LlmModelSpec
 from ..specs.partition_spec import PartitionSpec
 from ..specs.system_spec import SystemSpec, TierSpec
 from ..specs.tuner_spec import TuningSpec
-from .primitives import G_EP, G_TP, axis_stride, decode_microbatch, enumerate_options, group_batch, overlap_passes
+from .primitives import G_EP, G_TP, axis_stride, decode_microbatch, enumerate_options, group_batch, overlap_passes, place_replicas
 from .primitives.sharding_factors import scatter_direct
 from .primitives.sharding_factors import dispatched_experts
 
@@ -103,6 +103,7 @@ def optimize_collective_algorithms(
             align_policy=align_policy,
             stride=axis_stride(partition, framework, "EP"),
             a2a_fanout=framework.ep_a2a_fanout,
+            splits=place_replicas(system, partition, framework).splits,
         )
 
     # ─── Prefill ────────────────────────────────────────────────────────
@@ -135,6 +136,7 @@ def optimize_collective_algorithms(
             align_policy=align_policy,
             stride=axis_stride(partition, framework, "EP"),
             a2a_fanout=framework.ep_a2a_fanout,
+            splits=place_replicas(system, partition, framework).splits,
         )
 
     if not new_fields:
@@ -151,6 +153,7 @@ def _resolve(
     align_policy: str = "prefix",
     stride: int = 1,
     a2a_fanout: int = 1,
+    splits=None,
 ) -> str:
     """Pick the algorithm per the policy in this module's docstring.
 
@@ -160,7 +163,7 @@ def _resolve(
     """
     options = enumerate_options(
         tier_chain, op, M, G, inc_enabled=inc_enabled, align_policy=align_policy,
-        stride=stride, a2a_fanout=a2a_fanout,
+        stride=stride, a2a_fanout=a2a_fanout, splits=splits,
     )
     if not options:
         return "ring"

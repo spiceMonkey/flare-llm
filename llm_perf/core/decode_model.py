@@ -56,12 +56,11 @@ from .primitives import (
     p2p_hop,
     assign_tier_per_axis,
     axis_stride,
-    replicas_in_system,
+    place_replicas,
     D_kv,
     D_emb,
     G_TP,
     G_EP,
-    N_replica,
     decode_microbatch,
     overlap_passes,
     D_batch,
@@ -573,6 +572,7 @@ def compute_comm(
             # apart, which decides the fabric tier the collective runs on.
             stride=axis_stride(partition, framework, coll),
             a2a_fanout=fw.ep_a2a_fanout if op == "moe_a2a" else 1,
+            splits=place_replicas(system, partition, fw).splits if op == "moe_a2a" else None,
         )
 
     # PP: shard-preserving hop of one microbatch × (H/D_kv) activation bytes.
@@ -999,12 +999,9 @@ def compute_latency(
 
     TPS_single = B / t_step_user if t_step_user > 0 else 0.0
 
-    # Replica size depends on tp_ep_layout (notation.md §1): orthogonal uses
-    # the full product PP·TP·EP·SP; co-located uses PP·max(TP,EP)·SP since TP
-    # and EP share the same physical GPU set.
-    replica_size = N_replica(partition, framework)
-    # Stage blocks tile fabric islands, not the flat device count (multi-rack).
-    DP = replicas_in_system(system, replica_size, stages=max(1, PP))
+    # Stage blocks sit on fabric islands (multi-rack), in the placement
+    # `compute_comm` priced their collectives with.
+    DP = place_replicas(system, partition, framework).replicas
     TTPS = DP * TPS_single
 
     # B* crossover: batch size where the system transitions from

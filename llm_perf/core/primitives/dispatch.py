@@ -29,6 +29,7 @@ from typing import List, Optional, Tuple
 
 from ...specs.system_spec import CircuitTier, TierSpec, span_tiers
 from ...utils import GB_TO_BYTES, US_TO_SECONDS
+from .partition_layout import Splits
 from .collective_cost import (
     circuit_bw,
     direct_exchange_all_gather,
@@ -96,6 +97,7 @@ def cost_collective(
     align_policy: str = "prefix",
     stride: int = 1,
     a2a_fanout: int = 1,
+    splits: Optional[Splits] = None,
 ) -> float:
     """Cost a collective of group size `G` bytes `M` over `tiers`, in seconds.
 
@@ -104,6 +106,12 @@ def cost_collective(
     reproduces the cost exactly. A larger value prices
     ceil(peers / fanout) start-ups per destination class; 0 means one round.
     The byte term does not change (see `_a2a_fanout_cost`).
+
+    `splits` (MoE all-to-all only, from `partition_layout.place_replicas`): how
+    the groups of the system's replicas are split over inner islands. The cost
+    is the mean over replicas, each at the slowest of its stages; a group's
+    slowest rank sets its time. None (default): spread evenly over the fewest
+    islands.
 
     Args:
       tiers: innermost-first tier list (typically `system.get_tier_chain(coll)`).
@@ -152,7 +160,18 @@ def cost_collective(
         )
     if G <= 1 or not tiers:
         return 0.0
+    if splits is not None and op == "moe_a2a":
+        return sum(share * max(
+            _cost_collective(tiers, op, M, G, algorithm, torus_algorithm, inc_enabled, align_policy, stride, a2a_fanout, split)
+            for split in stages) for share, stages in splits)
+    return _cost_collective(tiers, op, M, G, algorithm, torus_algorithm, inc_enabled, align_policy, stride, a2a_fanout, None)
 
+
+def _cost_collective(
+    tiers: List[TierSpec], op: str, M: float, G: int, algorithm: str, torus_algorithm: str, inc_enabled: bool,
+    align_policy: str, stride: int, a2a_fanout: int, split: Optional[Tuple[int, ...]],
+) -> float:
+    """`cost_collective` for one group: `split` is its ranks per inner island."""
     # Walk tiers innermost-first, collecting those the collective crosses.
     # Matches `span_tiers` semantics: stop once cumulative reach covers the
     # devices the group physically spans (G ranks, `stride` slots apart).
@@ -181,7 +200,7 @@ def cost_collective(
         # alternative where the fabric offers one. The cheaper of the two is
         # used: INC is a capability of the fabric, not an obligation.
         t_inc = (
-            _crossbar_inc_cost(op, M, G, crossed, G_pod, algorithm, a2a_fanout)
+            _crossbar_inc_cost(op, M, G, crossed, G_pod, algorithm, a2a_fanout, split)
             if inc_enabled else None
         )
         if algorithm == "inc" and op != "p2p":
@@ -190,15 +209,15 @@ def cost_collective(
             # "inc" requested on a chain with no in-network support for
             # this op: fall back to the cheapest software schedule.
             if op == "moe_a2a" and a2a_fanout != 1:
-                return _a2a_fanout_cost(tiers, M, G, crossed, G_pod, span, a2a_fanout)
+                return _a2a_fanout_cost(tiers, M, G, crossed, G_pod, span, a2a_fanout, split)
             return min(
-                _crossbar_software_cost(tiers, op, M, G, crossed, G_pod, span, alg)
+                _crossbar_software_cost(tiers, op, M, G, crossed, G_pod, span, alg, split)
                 for alg in _software_algorithms(op)
             )
         if op == "moe_a2a" and a2a_fanout != 1:
-            t_sw = _a2a_fanout_cost(tiers, M, G, crossed, G_pod, span, a2a_fanout)
+            t_sw = _a2a_fanout_cost(tiers, M, G, crossed, G_pod, span, a2a_fanout, split)
         else:
-            t_sw = _crossbar_software_cost(tiers, op, M, G, crossed, G_pod, span, algorithm)
+            t_sw = _crossbar_software_cost(tiers, op, M, G, crossed, G_pod, span, algorithm, split)
         return t_sw if t_inc is None else min(t_sw, t_inc)
 
     # Pure torus (TorusTier or k-D mesh): dispatch to torus primitives.
@@ -218,7 +237,7 @@ def cost_collective(
     # Held circuits between blocks: compose per phase, like the hierarchical
     # crossbar path, with the outer phase on the wiring's own schedule.
     if "circuit" in classes:
-        return _circuit_cost(op, M, G, crossed, stride, inc_enabled, a2a_fanout)
+        return _circuit_cost(op, M, G, crossed, stride, inc_enabled, a2a_fanout, split)
 
     # Genuinely mixed crossbar/torus (or mesh-mixed): fall back to crossbar-
     # flatten so the interface stays live and numerically bounded; emit a
@@ -245,6 +264,7 @@ def enumerate_options(
     align_policy: str = "prefix",
     stride: int = 1,
     a2a_fanout: int = 1,
+    splits: Optional[Splits] = None,
 ) -> List[Tuple[str, float]]:
     """Enumerate admissible (algorithm_name, cost_seconds) pairs for a collective.
 
@@ -283,7 +303,8 @@ def enumerate_options(
     same sub-torus layouts the dispatcher will later use. Inert on crossbar.
     `stride` has the same meaning as in `cost_collective` (device slots per
     rank of the group); inert on torus. `a2a_fanout` has the same meaning too,
-    so the software all-to-all is offered at the price the dispatcher charges.
+    so the software all-to-all is offered at the price the dispatcher charges;
+    so has `splits`.
 
     Returns:
       Ordered list of (name, cost_seconds) pairs. Empty for G <= 1 or empty
@@ -297,6 +318,21 @@ def enumerate_options(
         )
     if G <= 1 or not tiers:
         return []
+    if splits is not None and op == "moe_a2a":
+        # Which algorithms exist depends on the fabric, not on the split.
+        priced = [(share, [_enumerate_options(tiers, op, M, G, inc_enabled, align_policy, stride, a2a_fanout, split)
+                           for split in stages]) for share, stages in splits]
+        names = [name for name, _ in priced[0][1][0]]
+        return [(name, sum(share * max(options[i][1] for options in stages) for share, stages in priced))
+                for i, name in enumerate(names)]
+    return _enumerate_options(tiers, op, M, G, inc_enabled, align_policy, stride, a2a_fanout, None)
+
+
+def _enumerate_options(
+    tiers: List[TierSpec], op: str, M: float, G: int, inc_enabled: bool, align_policy: str, stride: int,
+    a2a_fanout: int, split: Optional[Tuple[int, ...]],
+) -> List[Tuple[str, float]]:
+    """`enumerate_options` for one group: `split` is its ranks per inner island."""
 
     # Walk tiers innermost-first, collecting those the collective crosses.
     # Same semantics as cost_collective (strided span, ranks per island).
@@ -324,7 +360,7 @@ def enumerate_options(
     # Circuits between blocks: the wiring fixes the outer schedule, so there is
     # one option; it already uses in-network inner phases where they are cheaper.
     if "circuit" in classes:
-        cost = _circuit_cost(op, M, G, crossed, stride, inc_enabled, a2a_fanout)
+        cost = _circuit_cost(op, M, G, crossed, stride, inc_enabled, a2a_fanout, split)
         return [("p2p" if op == "p2p" else "ring", cost)]
 
     # Pure crossbar (or mixed — falls into crossbar-flatten path with a warn at
@@ -388,9 +424,9 @@ def enumerate_options(
         # MoE A2A: multi-tier crossbar uses per-destination-class accounting
         # (collectives/03_hierarchical_topologies.md §2); single-tier uses flat pairwise.
         if a2a_fanout != 1 and classes == {"crossbar"}:
-            options.append(("ring", _a2a_fanout_cost(tiers, M, G, crossed, G_pod, span, a2a_fanout)))
+            options.append(("ring", _a2a_fanout_cost(tiers, M, G, crossed, G_pod, span, a2a_fanout, split)))
         elif len(crossed) > 1 and classes == {"crossbar"} and not outer_only:
-            options.append(("ring", _hierarchical_a2a_cost(M, G, crossed, G_pod)))
+            options.append(("ring", _hierarchical_a2a_cost(M, G, crossed, G_pod, split=split)))
         else:
             options.append(("ring", _crossbar_cost(op, M, G, alpha_s, bw_Bps, "ring")))
 
@@ -399,7 +435,7 @@ def enumerate_options(
     # in `cost_collective(algorithm="inc")`: INC on every phase whose tier
     # supports it, the cheapest software schedule on the others.
     if inc_enabled and classes == {"crossbar"}:
-        t_inc = _crossbar_inc_cost(op, M, G, crossed, G_pod, "inc", a2a_fanout)
+        t_inc = _crossbar_inc_cost(op, M, G, crossed, G_pod, "inc", a2a_fanout, split)
         if t_inc is not None:
             options.append(("inc", t_inc))
 
@@ -476,6 +512,7 @@ def _crossbar_software_cost(
     G_pod: int,
     span: int,
     algorithm: str,
+    split: Optional[Tuple[int, ...]] = None,
 ) -> float:
     """Software cost of `op` on a pure-crossbar chain (no INC anywhere)."""
     # Multi-tier crossbar AR / AG: route through the hierarchical RS →
@@ -498,7 +535,7 @@ def _crossbar_software_cost(
     # destination class (intra-pod / outer). The `algorithm` knob is
     # ignored (only pairwise direct-send is shipped; tree is deprecated).
     if len(crossed) > 1 and op == "moe_a2a":
-        return _hierarchical_a2a_cost(M, G, crossed, G_pod)
+        return _hierarchical_a2a_cost(M, G, crossed, G_pod, split=split)
     alpha_us, bw_GBps, _ = _span_tiers_scaled(tiers, span)
     t_flat = _crossbar_cost(
         op, M, G, alpha_us * US_TO_SECONDS, bw_GBps * GB_TO_BYTES, algorithm
@@ -548,6 +585,7 @@ def _crossbar_inc_cost(
     G_pod: int,
     algorithm: str,
     a2a_fanout: int = 1,
+    split: Optional[Tuple[int, ...]] = None,
 ) -> Optional[float]:
     """Cost of `op` with in-network collectives on a pure-crossbar chain.
 
@@ -596,7 +634,7 @@ def _crossbar_inc_cost(
         candidates.append(_inc_crossbar_cost(op, M, G, crossed))
     if op == "moe_a2a":
         candidates.append(_hierarchical_a2a_cost(
-            M, G, crossed, G_pod, inc_inner=inc_inner, inc_outer=inc_outer, fanout=a2a_fanout
+            M, G, crossed, G_pod, inc_inner=inc_inner, inc_outer=inc_outer, fanout=a2a_fanout, split=split
         ))
         return min(candidates)
     # Outer phase without INC needs a software schedule.
@@ -825,6 +863,7 @@ def _a2a_fanout_cost(
     G_pod: int,
     span: int,
     fanout: int,
+    split: Optional[Tuple[int, ...]] = None,
 ) -> float:
     """Direct-send MoE all-to-all with `fanout` peers started per round.
 
@@ -850,7 +889,7 @@ def _a2a_fanout_cost(
             return 0.0
         return rounds(G - 1) * alpha_us * US_TO_SECONDS + (G - 1) / G * M / bw_Bps
     inner, outer = crossed[0], crossed[1:]
-    near = _near_ranks(G, G_pod)
+    near = sorted(set(split)) if split else _near_ranks(G, G_pod)
     alpha_in = inner.alpha_us * inner.eta_alpha * US_TO_SECONDS
     bw_in = inner.bw_per_port_GBps * inner.eta_beta * GB_TO_BYTES
     alpha_out = sum(t.alpha_us * t.eta_alpha for t in outer) * US_TO_SECONDS
@@ -875,6 +914,7 @@ def _hierarchical_a2a_cost(
     inc_inner: bool = False,
     inc_outer: bool = False,
     fanout: int = 1,
+    split: Optional[Tuple[int, ...]] = None,
 ) -> float:
     """Hierarchical A2A per-destination-class accounting (collectives/03_hierarchical_topologies.md §2).
 
@@ -888,7 +928,8 @@ def _hierarchical_a2a_cost(
           + (G − G_inner) · (α_outer + (M/G)/BW_outer)
 
     G_inner is the number of the group's ranks in one pod: the pod's capacity
-    when the group fills its pods, fewer when it does not (`_near_ranks`).
+    when the group fills its pods, fewer when it does not (`_near_ranks`), or
+    the given `split`.
 
     Pod boundary = first crossed tier's reach. Same-leaf and cross-
     leaf cross-pod destinations are collapsed into a single "outer" class —
@@ -916,7 +957,7 @@ def _hierarchical_a2a_cost(
     # passes the strided value (`cost_collective`'s `G_pod`).
     if G_inner is None:
         G_inner = max(1, inner_tier.ports)
-    near = _near_ranks(G, G_inner)
+    near = sorted(set(split)) if split else _near_ranks(G, G_inner)
 
     alpha_inner_s = (
         inner_tier.alpha_us * inner_tier.eta_alpha * US_TO_SECONDS
@@ -1128,6 +1169,7 @@ def _circuit_cost(
     stride: int,
     inc_enabled: bool,
     a2a_fanout: int,
+    split: Optional[Tuple[int, ...]] = None,
 ) -> float:
     """Cost of `op` on a chain whose outermost crossed tier is a `CircuitTier`.
 
@@ -1151,8 +1193,8 @@ def _circuit_cost(
     round of `a2a_fanout` peers), so the two fabrics differ only in bandwidth
     and in the α of the path; a ring adds one α per block a chunk is relayed
     through. As on the packet spine, a group is spread evenly over the
-    fewest blocks that hold it, and its slowest rank and busiest circuits set
-    the time. Inner phases run in-network where the inner tier can and that
+    fewest blocks that hold it (or as `split` says, over neighbouring blocks),
+    and its slowest rank and busiest circuits set the time. Inner phases run in-network where the inner tier can and that
     is cheaper.
     """
     tier, inner = crossed[-1], crossed[:-1]
@@ -1169,7 +1211,7 @@ def _circuit_cost(
     g = max(1, min(G, block // stride))               # ranks of the group in one block
     spacing = max(1, stride / block)                  # blocks from one member block to the next
     fits = max(1, block // stride)                    # ranks a block has room for
-    R = min(tier.ports, math.ceil(G / fits))          # blocks the group occupies
+    R = len(split) if split else min(tier.ports, math.ceil(G / fits))   # blocks the group occupies
     closed = tier.ports > 2 and R * spacing >= tier.ports                # a ring the group goes all the way round
     nic = tier.bw_per_port_GBps * tier.eta_beta * GB_TO_BYTES
     link = _circuit_link_Bps(tier) / block            # one device's share of a block pair's circuits
@@ -1184,11 +1226,12 @@ def _circuit_cost(
             return 1 if a2a_fanout <= 0 else -(-n // a2a_fanout)
 
         chunk = M / G
-        ranks = _even_spread(G, R)                    # of this group, per block
-        if G > R * fits:                              # groups straddle blocks: their loads average out
+        ranks = list(split) if split else _even_spread(G, R)   # of this group, per block
+        if not split and G > R * fits:                              # groups straddle blocks: their loads average out
             ranks = [G / R] * R
         if tier.wiring == "mesh":
-            t_relay, peak = 0.0, ranks[0] * ranks[1]
+            top = sorted(ranks)[-2:]
+            t_relay, peak = 0.0, top[0] * top[1]
         else:
             t_relay = max(0, (R // 2 if closed else R - 1) * spacing - 1) * alpha_out
             peak = _ring_peak_load(ranks, closed)
@@ -1206,7 +1249,7 @@ def _circuit_cost(
                 t_in = starts * US_TO_SECONDS + (n_near - 1) * chunk / bw_in
             return t_in + rounds(G - n_near) * alpha_out + max(t_circuits, (G - n_near) * chunk / nic)
 
-        return t_relay + max(rank_time(n) for n in sorted(set(_even_spread(G, R))))
+        return t_relay + max(rank_time(n) for n in sorted(set(split or _even_spread(G, R))))
 
     # All-reduce and all-gather. The group's ranks are spread evenly over its
     # blocks, as on a packet spine.

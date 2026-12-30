@@ -26,6 +26,7 @@ from .primitives import (
     cost_collective,
     hop_alpha_us,
     hop_rate_GBps,
+    place_replicas,
     p2p_hop,
     assign_tier_per_axis,
     axis_stride,
@@ -293,6 +294,7 @@ def compute_prefill_comm(
             inc_enabled=inc_enabled, align_policy=align_policy,
             stride=axis_stride(partition, fw, coll),
             a2a_fanout=fw.ep_a2a_fanout if op == "moe_a2a" else 1,
+            splits=place_replicas(system, partition, fw).splits if op == "moe_a2a" else None,
         )
 
     # PP: token-scaled activation hop. Per-rank payload uses H/D_kv (matches

@@ -202,6 +202,19 @@ The output is consumed by the comm-cost path so that, e.g., PP send/recv between
 
 Under TP+EP co-location (`FrameworkSpec.tp_ep_layout == "co_located"`), TP and EP are overlaid on the same physical GPU set, so the cumulative-reach calculation must count them once (as `max(TP, EP)`) rather than as their product. The helper `_axis_size_for_reach` encodes this.
 
+### class `Placement`
+
+*Bases: `NamedTuple`*
+
+How a system's replicas sit on its fabric islands (`place_replicas`).
+
+**Fields**
+
+| Field | Type | Default | Description |
+|---|---|---|---|
+| `replicas` | `int` | — | — |
+| `splits` | `Optional[Splits]` | `None` | None: every group is spread evenly, the default price |
+
 ### `axis_stride(partition: PartitionSpec, framework: FrameworkSpec, axis: str) -> int`
 
 Device slots each rank of `axis`'s collective group occupies.
@@ -234,7 +247,22 @@ them:
 
 Eight 72-GPU racks hold eight 64-GPU blocks: eight single-stage replicas, four two-stage ones, or two three-stage ones — not the nine, four and three that dividing 576 by the replica size gives. Devices left over inside an island idle.
 
-On a single-island fabric this is `num_devices // replica_size`. A block larger than the outermost island reach also falls back to the flat count; its collectives are already priced on the outer tiers.
+On a single-island fabric this is `num_devices // replica_size`. A block larger than the outermost island reach also falls back to the flat count; its collectives are already priced on the outer tiers. The calculators use `place_replicas`, which also places blocks larger than an inner island.
+
+### `place_replicas(system: SystemSpec, partition: PartitionSpec, framework: FrameworkSpec, role: str='PP') -> Placement`
+
+Replicas the system holds, and how their expert groups split over islands.
+
+The count and the price of a replica belong to one placement:
+
+- A stage block that fits an inner island (a rack, a box) sits whole inside
+one: `replicas_in_system`.
+- A larger block is an expert group over several islands. Its units, the
+TP x SP groups, are priced on the inner tier, so each sits whole inside an island. The block is spread evenly over the fewest islands, the default price, when that holds as many replicas as packing them one after another. Otherwise the blocks are packed, which leaves uneven splits (72 + 8, 64 + 16, ... for blocks of 80 on racks of 72), and `splits` tells `cost_collective` which.
+- A TP or SP group that itself crosses islands runs the hierarchical
+schedule, which needs the same number of ranks in every island: the count is the one of the even spread.
+
+A replica that is no larger than the system counts at least once.
 
 ### `tier_at(system: SystemSpec, role: str, tier_index: int) -> TierSpec`
 
@@ -1147,11 +1175,13 @@ Walks a fabric chain innermost-first, picking each tier's contribution based on 
 
 A chain that ends in a `CircuitTier` (held optical circuits between blocks) is composed per phase in `_circuit_cost`. Genuinely mixed crossbar/torus chains fall back to the crossbar-flatten bound with a `UserWarning` (explicit hybrid compositions are a follow-up).
 
-### `cost_collective(tiers: List[TierSpec], op: str, M: float, G: int, algorithm: str='ring', torus_algorithm: str='ring', inc_enabled: bool=True, align_policy: str='prefix', stride: int=1, a2a_fanout: int=1) -> float`
+### `cost_collective(tiers: List[TierSpec], op: str, M: float, G: int, algorithm: str='ring', torus_algorithm: str='ring', inc_enabled: bool=True, align_policy: str='prefix', stride: int=1, a2a_fanout: int=1, splits: Optional[Splits]=None) -> float`
 
 Cost a collective of group size `G` bytes `M` over `tiers`, in seconds.
 
 `a2a_fanout` (MoE all-to-all on crossbar chains only): peers a rank starts per start-up round. 1 is pairwise direct-send, one start-up per peer, and reproduces the cost exactly. A larger value prices ceil(peers / fanout) start-ups per destination class; 0 means one round. The byte term does not change (see `_a2a_fanout_cost`).
+
+`splits` (MoE all-to-all only, from `partition_layout.place_replicas`): how the groups of the system's replicas are split over inner islands. The cost is the mean over replicas, each at the slowest of its stages; a group's slowest rank sets its time. None (default): spread evenly over the fewest islands.
 
 Args:
 tiers: innermost-first tier list (typically `system.get_tier_chain(coll)`). op: one of "all\_reduce", "all\_gather", "moe\_a2a", "p2p". M: per-rank message size in bytes. G: collective group size (number of ranks). algorithm: "ring", "tree" or "tree\_pipelined" — software schedule on
@@ -1188,7 +1218,7 @@ stride: device slots each rank of the group occupies under the nested
 Returns:
 Collective time in seconds. Returns 0.0 for G <= 1 or empty tier list.
 
-### `enumerate_options(tiers: List[TierSpec], op: str, M: float, G: int, inc_enabled: bool=True, align_policy: str='prefix', stride: int=1, a2a_fanout: int=1) -> List[Tuple[str, float]]`
+### `enumerate_options(tiers: List[TierSpec], op: str, M: float, G: int, inc_enabled: bool=True, align_policy: str='prefix', stride: int=1, a2a_fanout: int=1, splits: Optional[Splits]=None) -> List[Tuple[str, float]]`
 
 Enumerate admissible (algorithm\_name, cost\_seconds) pairs for a collective.
 
@@ -1218,7 +1248,7 @@ INC eligibility (collectives/04\_in\_network\_collectives.md):
 - When `inc_enabled=False`, no "inc" entries are returned.
 "inc" is one more candidate: it is not assumed to be the cheapest.
 
-`align_policy` is forwarded to the torus path so the optimizer prices the same sub-torus layouts the dispatcher will later use. Inert on crossbar. `stride` has the same meaning as in `cost_collective` (device slots per rank of the group); inert on torus. `a2a_fanout` has the same meaning too, so the software all-to-all is offered at the price the dispatcher charges.
+`align_policy` is forwarded to the torus path so the optimizer prices the same sub-torus layouts the dispatcher will later use. Inert on crossbar. `stride` has the same meaning as in `cost_collective` (device slots per rank of the group); inert on torus. `a2a_fanout` has the same meaning too, so the software all-to-all is offered at the price the dispatcher charges; so has `splits`.
 
 Returns:
 Ordered list of (name, cost\_seconds) pairs. Empty for G <= 1 or empty tier list (no work to enumerate). The optimizer picks `min(.., key=cost)`.

@@ -16,7 +16,7 @@ from typing import Any, Callable
 from llm_perf import InferenceCalculator
 from llm_perf.calculators.e2e_calculator import E2ECalculator
 from llm_perf.calculators.prefill_calculator import PrefillCalculator
-from llm_perf.core.primitives.partition_layout import replicas_in_system
+from llm_perf.core.primitives.partition_layout import place_replicas
 from llm_perf.core.primitives.sharding_factors import N_replica
 from llm_perf.specs.disagg_spec import DisaggSpec
 from llm_perf.specs.overhead_spec import OverheadSpec
@@ -183,7 +183,7 @@ def _decode_numbers(sp, calc, r) -> dict[str, Any]:
         parts = {"draft": spec.t_draft, **_gpu_parts(spec.verify, fw), "host_exposed": spec.t_host_excess}
         tpot, bound = spec.TPOT_spec, _bound_by(parts, _kind(spec.verify))
     n_rep = N_replica(sp.partition, fw)
-    dp = replicas_in_system(sp.system, n_rep, stages=max(1, sp.partition.PP))
+    dp = place_replicas(sp.system, sp.partition, fw).replicas
     B = sp.tuner.B_decode
     per_user = 1.0 / tpot if tpot > 0 else float("inf")
     return {"TPOT": tpot, "per_user": per_user, "per_gpu": B * per_user / n_rep, "total": dp * B * per_user,
@@ -275,7 +275,7 @@ def prefill(args: dict[str, Any]) -> dict[str, Any]:
     kind = "compute" if lat.t_prefill_compute_eff >= lat.t_prefill_mem else "memory"
 
     n_rep = N_replica(sp.partition, fw)
-    dp = replicas_in_system(sp.system, n_rep, stages=PP)
+    dp = place_replicas(sp.system, sp.partition, fw).replicas
     B, S = sp.tuner.B_prefill, sp.tuner.S_input
     tokens_per_s = B * S / lat.t_prefill_batched if lat.t_prefill_batched > 0 else float("inf")
     out = {

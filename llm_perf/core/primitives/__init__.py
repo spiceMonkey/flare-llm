@@ -85,6 +85,8 @@ from .partition_layout import (
     DEFAULT_ORDER as NESTED_LAYOUT_ORDER,
     assign_tier_per_axis,
     axis_stride,
+    Placement,
+    place_replicas,
     replicas_in_system,
     tier_at,
 )
@@ -174,6 +176,8 @@ __all__ = [
     "NESTED_LAYOUT_ORDER",
     "assign_tier_per_axis",
     "axis_stride",
+    "Placement",
+    "place_replicas",
     "replicas_in_system",
     "tier_at",
     # sharding factors (notation.md §1)
