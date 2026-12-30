@@ -181,7 +181,7 @@ def cost_collective(
         # alternative where the fabric offers one. The cheaper of the two is
         # used: INC is a capability of the fabric, not an obligation.
         t_inc = (
-            _crossbar_inc_cost(op, M, G, crossed, G_pod, algorithm)
+            _crossbar_inc_cost(op, M, G, crossed, G_pod, algorithm, a2a_fanout)
             if inc_enabled else None
         )
         if algorithm == "inc" and op != "p2p":
@@ -189,6 +189,8 @@ def cost_collective(
                 return t_inc
             # "inc" requested on a chain with no in-network support for
             # this op: fall back to the cheapest software schedule.
+            if op == "moe_a2a" and a2a_fanout != 1:
+                return _a2a_fanout_cost(tiers, M, G, crossed, G_pod, span, a2a_fanout)
             return min(
                 _crossbar_software_cost(tiers, op, M, G, crossed, G_pod, span, alg)
                 for alg in _software_algorithms(op)
@@ -242,6 +244,7 @@ def enumerate_options(
     inc_enabled: bool = True,
     align_policy: str = "prefix",
     stride: int = 1,
+    a2a_fanout: int = 1,
 ) -> List[Tuple[str, float]]:
     """Enumerate admissible (algorithm_name, cost_seconds) pairs for a collective.
 
@@ -279,7 +282,8 @@ def enumerate_options(
     `align_policy` is forwarded to the torus path so the optimizer prices the
     same sub-torus layouts the dispatcher will later use. Inert on crossbar.
     `stride` has the same meaning as in `cost_collective` (device slots per
-    rank of the group); inert on torus.
+    rank of the group); inert on torus. `a2a_fanout` has the same meaning too,
+    so the software all-to-all is offered at the price the dispatcher charges.
 
     Returns:
       Ordered list of (name, cost_seconds) pairs. Empty for G <= 1 or empty
@@ -320,7 +324,7 @@ def enumerate_options(
     # Circuits between blocks: the wiring fixes the outer schedule, so there is
     # one option; it already uses in-network inner phases where they are cheaper.
     if "circuit" in classes:
-        cost = _circuit_cost(op, M, G, crossed, stride, inc_enabled, 1)
+        cost = _circuit_cost(op, M, G, crossed, stride, inc_enabled, a2a_fanout)
         return [("p2p" if op == "p2p" else "ring", cost)]
 
     # Pure crossbar (or mixed — falls into crossbar-flatten path with a warn at
@@ -383,7 +387,9 @@ def enumerate_options(
     elif op == "moe_a2a":
         # MoE A2A: multi-tier crossbar uses per-destination-class accounting
         # (collectives/03_hierarchical_topologies.md §2); single-tier uses flat pairwise.
-        if len(crossed) > 1 and classes == {"crossbar"} and not outer_only:
+        if a2a_fanout != 1 and classes == {"crossbar"}:
+            options.append(("ring", _a2a_fanout_cost(tiers, M, G, crossed, G_pod, span, a2a_fanout)))
+        elif len(crossed) > 1 and classes == {"crossbar"} and not outer_only:
             options.append(("ring", _hierarchical_a2a_cost(M, G, crossed, G_pod)))
         else:
             options.append(("ring", _crossbar_cost(op, M, G, alpha_s, bw_Bps, "ring")))
@@ -393,7 +399,7 @@ def enumerate_options(
     # in `cost_collective(algorithm="inc")`: INC on every phase whose tier
     # supports it, the cheapest software schedule on the others.
     if inc_enabled and classes == {"crossbar"}:
-        t_inc = _crossbar_inc_cost(op, M, G, crossed, G_pod, "inc")
+        t_inc = _crossbar_inc_cost(op, M, G, crossed, G_pod, "inc", a2a_fanout)
         if t_inc is not None:
             options.append(("inc", t_inc))
 
@@ -541,6 +547,7 @@ def _crossbar_inc_cost(
     crossed: List[TierSpec],
     G_pod: int,
     algorithm: str,
+    a2a_fanout: int = 1,
 ) -> Optional[float]:
     """Cost of `op` with in-network collectives on a pure-crossbar chain.
 
@@ -560,6 +567,8 @@ def _crossbar_inc_cost(
     two is returned: the flat form moves the whole payload at the narrowest
     link, which costs several times more than the per-phase form once the
     payload is large and the outer tier much slower than the inner one.
+
+    `a2a_fanout` sets the start-up rounds of an all-to-all's software part.
     """
     if op == "p2p":
         return None
@@ -587,7 +596,7 @@ def _crossbar_inc_cost(
         candidates.append(_inc_crossbar_cost(op, M, G, crossed))
     if op == "moe_a2a":
         candidates.append(_hierarchical_a2a_cost(
-            M, G, crossed, G_pod, inc_inner=inc_inner, inc_outer=inc_outer
+            M, G, crossed, G_pod, inc_inner=inc_inner, inc_outer=inc_outer, fanout=a2a_fanout
         ))
         return min(candidates)
     # Outer phase without INC needs a software schedule.
@@ -865,6 +874,7 @@ def _hierarchical_a2a_cost(
     G_inner: Optional[int] = None,
     inc_inner: bool = False,
     inc_outer: bool = False,
+    fanout: int = 1,
 ) -> float:
     """Hierarchical A2A per-destination-class accounting (collectives/03_hierarchical_topologies.md §2).
 
@@ -892,7 +902,8 @@ def _hierarchical_a2a_cost(
     hardware all-to-all) collapse that destination class's scheduling rounds
     into one switch transaction, $2\\,\\alpha_\\mathrm{switch}$, and leave
     its bytes at the same per-port bound — the `inc_a2a` rule applied per
-    class.
+    class. The other class pays its start-ups per round of `fanout` peers, as
+    in `_a2a_fanout_cost`.
     """
     inner_tier = crossed[0]
     outer_tiers = crossed[1:]
@@ -921,6 +932,13 @@ def _hierarchical_a2a_cost(
     bw_outer_Bps = bw_outer_GBps * GB_TO_BYTES
 
     chunk = M / G if G > 0 else 0.0  # one-way per-destination payload
+
+    def software(n: int, alpha_s: float, bw_Bps: float) -> float:
+        if fanout == 1 or n <= 0:
+            return n * (alpha_s + chunk / bw_Bps)
+        rounds = 1 if fanout <= 0 else -(-n // fanout)
+        return rounds * alpha_s + n * chunk / bw_Bps
+
     if bw_inner_Bps <= 0 or (near[0] < G and bw_outer_Bps <= 0):
         return 0.0
 
@@ -933,7 +951,7 @@ def _hierarchical_a2a_cost(
                 + n_intra * chunk / bw_inner_Bps
             )
         else:
-            t_intra = n_intra * (alpha_inner_s + chunk / bw_inner_Bps)
+            t_intra = software(n_intra, alpha_inner_s, bw_inner_Bps)
         if n_outer <= 0:
             t_outer = 0.0
         elif inc_outer:
@@ -942,7 +960,7 @@ def _hierarchical_a2a_cost(
                 + n_outer * chunk / bw_outer_Bps
             )
         else:
-            t_outer = n_outer * (alpha_outer_s + chunk / bw_outer_Bps)
+            t_outer = software(n_outer, alpha_outer_s, bw_outer_Bps)
         return t_intra + t_outer
 
     # Single-direction A2A; caller scales by n_EP=2.

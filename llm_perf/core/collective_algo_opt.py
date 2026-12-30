@@ -102,6 +102,7 @@ def optimize_collective_algorithms(
             inc_enabled=inc_enabled,
             align_policy=align_policy,
             stride=axis_stride(partition, framework, "EP"),
+            a2a_fanout=framework.ep_a2a_fanout,
         )
 
     # ─── Prefill ────────────────────────────────────────────────────────
@@ -133,6 +134,7 @@ def optimize_collective_algorithms(
             inc_enabled=inc_enabled,
             align_policy=align_policy,
             stride=axis_stride(partition, framework, "EP"),
+            a2a_fanout=framework.ep_a2a_fanout,
         )
 
     if not new_fields:
@@ -148,6 +150,7 @@ def _resolve(
     inc_enabled: bool,
     align_policy: str = "prefix",
     stride: int = 1,
+    a2a_fanout: int = 1,
 ) -> str:
     """Pick the algorithm per the policy in this module's docstring.
 
@@ -157,7 +160,7 @@ def _resolve(
     """
     options = enumerate_options(
         tier_chain, op, M, G, inc_enabled=inc_enabled, align_policy=align_policy,
-        stride=stride,
+        stride=stride, a2a_fanout=a2a_fanout,
     )
     if not options:
         return "ring"

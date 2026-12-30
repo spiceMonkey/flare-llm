@@ -1188,7 +1188,7 @@ stride: device slots each rank of the group occupies under the nested
 Returns:
 Collective time in seconds. Returns 0.0 for G <= 1 or empty tier list.
 
-### `enumerate_options(tiers: List[TierSpec], op: str, M: float, G: int, inc_enabled: bool=True, align_policy: str='prefix', stride: int=1) -> List[Tuple[str, float]]`
+### `enumerate_options(tiers: List[TierSpec], op: str, M: float, G: int, inc_enabled: bool=True, align_policy: str='prefix', stride: int=1, a2a_fanout: int=1) -> List[Tuple[str, float]]`
 
 Enumerate admissible (algorithm\_name, cost\_seconds) pairs for a collective.
 
@@ -1218,7 +1218,7 @@ INC eligibility (collectives/04\_in\_network\_collectives.md):
 - When `inc_enabled=False`, no "inc" entries are returned.
 "inc" is one more candidate: it is not assumed to be the cheapest.
 
-`align_policy` is forwarded to the torus path so the optimizer prices the same sub-torus layouts the dispatcher will later use. Inert on crossbar. `stride` has the same meaning as in `cost_collective` (device slots per rank of the group); inert on torus.
+`align_policy` is forwarded to the torus path so the optimizer prices the same sub-torus layouts the dispatcher will later use. Inert on crossbar. `stride` has the same meaning as in `cost_collective` (device slots per rank of the group); inert on torus. `a2a_fanout` has the same meaning too, so the software all-to-all is offered at the price the dispatcher charges.
 
 Returns:
 Ordered list of (name, cost\_seconds) pairs. Empty for G <= 1 or empty tier list (no work to enumerate). The optimizer picks `min(.., key=cost)`.
