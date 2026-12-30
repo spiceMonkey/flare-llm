@@ -51,12 +51,12 @@ from .primitives import (
     linear_flops_per_token,
     aggregate_per_stage,
     cost_collective,
+    hop_alpha_us,
     hop_rate_GBps,
     p2p_hop,
     assign_tier_per_axis,
     axis_stride,
     replicas_in_system,
-    tier_at,
     D_kv,
     D_emb,
     G_TP,
@@ -588,9 +588,9 @@ def compute_comm(
     if PP > 1:
         msg_PP = B * q_tokens * (H / d_kv) * b
         pp_tier_idx = assign_tier_per_axis(partition, framework, system, role="PP")["PP"]
-        pp_tier = tier_at(system, "PP", pp_tier_idx)
-        bw_Bps = hop_rate_GBps(system.get_tier_chain("PP"), pp_tier_idx, axis_stride(partition, framework, "PP")) * 1e9
-        alpha_s = pp_tier.alpha_us * pp_tier.eta_alpha * 1e-6
+        pp_chain = system.get_tier_chain("PP")
+        bw_Bps = hop_rate_GBps(pp_chain, pp_tier_idx, axis_stride(partition, framework, "PP")) * 1e9
+        alpha_s = hop_alpha_us(pp_chain, pp_tier_idx) * 1e-6
         t_PP = p2p_hop(msg_PP, alpha_s, bw_Bps)
     else:
         msg_PP = 0.0

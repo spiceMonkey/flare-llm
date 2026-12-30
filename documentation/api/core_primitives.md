@@ -1223,11 +1223,16 @@ INC eligibility (collectives/04\_in\_network\_collectives.md):
 Returns:
 Ordered list of (name, cost\_seconds) pairs. Empty for G <= 1 or empty tier list (no work to enumerate). The optimizer picks `min(.., key=cost)`.
 
+### `hop_alpha_us(chain: List[TierSpec], idx: int) -> float`
+
+Start-up latency of a point-to-point hop over tier `idx` of `chain`:
+the latencies of the levels it passes add, as in the collectives.
+
 ### `hop_rate_GBps(chain: List[TierSpec], idx: int, stride: int=1) -> float`
 
 Per-device rate of a point-to-point hop to the device `stride` slots away over tier `idx` of `chain` (a pipeline-stage handoff).
 
-On every packet or torus tier this is the tier's `bw_per_port_GBps` times its contention coefficient `eta_beta` (at most 1/s on a tier with oversubscription s), as for the collectives that cross it. On a circuit tier the devices that cross the same pair of blocks share its circuits: `stride` of them when a stage is smaller than a block. A stage larger than a block sends to two neighbouring distances, and on a ring each hop loads every link it passes, the shorter way round.
+On every packet or torus tier this is the tier's `bw_per_port_GBps` times its contention coefficient `eta_beta` (at most 1/s on a tier with oversubscription s), as for the collectives that cross it, and with more than one level above the innermost the slowest level passed sets it. On a circuit tier the devices that cross the same pair of blocks share its circuits: `stride` of them when a stage is smaller than a block. A stage larger than a block sends to two neighbouring distances, and on a ring each hop loads every link it passes, the shorter way round.
 
 ---
 

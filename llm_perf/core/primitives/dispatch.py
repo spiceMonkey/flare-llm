@@ -1051,13 +1051,27 @@ def _circuit_link_Bps(tier: CircuitTier) -> float:
     return circuit_bw(tier.uplinks_per_block, uplink_GBps * tier.eta_beta * GB_TO_BYTES, wired)
 
 
+def _hop_levels(chain: List[TierSpec], idx: int) -> List[TierSpec]:
+    """Levels a hop priced at tier `idx` passes: every level above the
+    innermost one up to `idx`, the levels a collective whose ranks all sit in
+    different inner islands crosses. A hop inside one island uses its tier."""
+    return chain[1:idx + 1] if idx > 0 else chain[:1]
+
+
+def hop_alpha_us(chain: List[TierSpec], idx: int) -> float:
+    """Start-up latency of a point-to-point hop over tier `idx` of `chain`:
+    the latencies of the levels it passes add, as in the collectives."""
+    return sum(t.alpha_us * t.eta_alpha for t in _hop_levels(chain, idx))
+
+
 def hop_rate_GBps(chain: List[TierSpec], idx: int, stride: int = 1) -> float:
     """Per-device rate of a point-to-point hop to the device `stride` slots
     away over tier `idx` of `chain` (a pipeline-stage handoff).
 
     On every packet or torus tier this is the tier's `bw_per_port_GBps` times
     its contention coefficient `eta_beta` (at most 1/s on a tier with
-    oversubscription s), as for the collectives that cross it. On a
+    oversubscription s), as for the collectives that cross it, and with more
+    than one level above the innermost the slowest level passed sets it. On a
     circuit tier the devices that cross the same pair of blocks share its
     circuits: `stride` of them when a stage is smaller than a block. A stage
     larger than a block sends to two neighbouring distances, and on a ring
@@ -1065,7 +1079,7 @@ def hop_rate_GBps(chain: List[TierSpec], idx: int, stride: int = 1) -> float:
     """
     tier = chain[idx]
     if _routing_class(tier) != "circuit":
-        return tier.bw_per_port_GBps * tier.eta_beta
+        return min(t.bw_per_port_GBps * t.eta_beta for t in _hop_levels(chain, idx))
     block = math.prod(max(1, t.ports) for t in chain[:idx])
     W = tier.ports
     q, r = divmod(max(1, stride), block)

@@ -24,11 +24,11 @@ from .primitives import (
     linear_flops_per_token,
     aggregate_per_stage,
     cost_collective,
+    hop_alpha_us,
     hop_rate_GBps,
     p2p_hop,
     assign_tier_per_axis,
     axis_stride,
-    tier_at,
     D_batch,
     D_kv,
     D_emb,
@@ -303,9 +303,9 @@ def compute_prefill_comm(
     if PP > 1:
         msg_PP = (tokens * H / d_kv) * b
         pp_tier_idx = assign_tier_per_axis(partition, fw, system, role="PP")["PP"]
-        pp_tier = tier_at(system, "PP", pp_tier_idx)
-        pp_bw_GBps = hop_rate_GBps(system.get_tier_chain("PP"), pp_tier_idx, axis_stride(partition, fw, "PP"))
-        t_PP = p2p_hop(msg_PP, pp_tier.alpha_us * pp_tier.eta_alpha * 1e-6, pp_bw_GBps * 1e9)
+        pp_chain = system.get_tier_chain("PP")
+        pp_bw_GBps = hop_rate_GBps(pp_chain, pp_tier_idx, axis_stride(partition, fw, "PP"))
+        t_PP = p2p_hop(msg_PP, hop_alpha_us(pp_chain, pp_tier_idx) * 1e-6, pp_bw_GBps * 1e9)
     else:
         t_PP = 0.0
 
