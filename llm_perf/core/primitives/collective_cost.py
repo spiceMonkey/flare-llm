@@ -54,12 +54,14 @@ The circuit functions (``06_optical_circuit_switching.md``) take a different
 bandwidth each, named in every docstring, and passing the wrong one is silent:
 
 - ``two_way_ring_*``: the rank's whole budget ``B`` (both neighbours' circuits).
+- ``two_way_torus_*``: one dimension's budget (the circuits to both neighbours
+  in one dimension).
 - ``direct_exchange_*``: one pair, ``BW_pair`` (the circuits to one peer).
 - ``rewired_cost``, ``rotating_exchange``: one circuit, ``b``; the port count
   is a separate argument.
 - ``ring_*`` / ``torus_*`` on a circuit wiring: one neighbour's circuits.
 
-``circuit_bw`` builds the first, the second and the last from a port count.
+``circuit_bw`` builds all of these from a port count except the bare ``b``.
 Not every circuit function returns seconds: ``circuit_bw`` returns bytes per
 second, ``attach_win_range_bytes`` and ``attach_break_even_bytes`` bytes, and
 ``reconfigurations_needed`` and ``exchange_rounds`` a count (``0`` for a
@@ -1050,9 +1052,11 @@ def circuit_bw(
       only receive;
     - two-way ring (``two_way_ring_*``): ``wired=2, used=2`` — the whole
       budget ``B``;
+    - two-way torus of ``D`` dimensions (``two_way_torus_*``):
+      ``wired=2·D, used=2`` — both neighbours of one dimension;
     - mesh (``direct_exchange_*``): ``wired=G−1`` — **one pair**; ``used`` stays
       1 because those functions take ``BW_pair``, not the budget;
-    - hypercube or torus: ``wired`` = the number of neighbours.
+    - hypercube or one-way torus: ``wired`` = the number of neighbours.
 
     A ring of two ranks is one pair holding every port: use ``wired=1`` for
     ``G = 2``, in both ring forms. The function does not know ``G`` and cannot
@@ -1141,6 +1145,71 @@ def two_way_ring_all_reduce(
         return 0.0
     _check_inputs(M, alpha_s, bw_Bps)
     return 2 * (int(G) // 2) * alpha_s + 2 * (G - 1) / G * M / bw_Bps
+
+
+def two_way_torus_reduce_scatter(
+    M: float, dims: Sequence[int], alpha_s: float, bw_Bps: float
+) -> float:
+    """Reduce-scatter on a torus, one dimension at a time, each dimension's
+    ring driven in both directions — ``06_optical_circuit_switching.md`` §2.2.
+
+        t = Σ⌊d_i/2⌋·α_link + (N−1)/N · M / BW_dim,    N = ∏ d_i
+
+    ``two_way_ring_reduce_scatter`` applied to each dimension in turn, on a
+    payload that shrinks by ``d_i`` after dimension ``i``; the BW terms add up
+    to ``(N−1)/N`` in any order. ``bw_Bps`` is **one dimension's budget**
+    ``BW_dim``, the circuits to both neighbours in that dimension, the same in
+    every dimension: ``circuit_bw(ports, b, wired=2·D, used=2)`` for ``D``
+    dimensions. It is twice the one-link rate ``torus_reduce_scatter`` takes.
+    A dimension of two ranks is one pair that holds the circuits of both
+    directions. Only one dimension carries data at a time. For
+    ``dims=(G,)`` this is ``two_way_ring_reduce_scatter``.
+    """
+    dims = _dims(dims)
+    N = _prod(dims) if dims else 0
+    if N <= 1:
+        return 0.0
+    _check_inputs(M, alpha_s, bw_Bps)
+    return sum(d // 2 for d in dims) * alpha_s + (N - 1) / N * M / bw_Bps
+
+
+def two_way_torus_all_gather(
+    M: float, dims: Sequence[int], alpha_s: float, bw_Bps: float
+) -> float:
+    """All-gather on a torus, one dimension at a time, each dimension's ring
+    driven in both directions — ``06_optical_circuit_switching.md`` §2.2.
+
+        t = Σ⌊d_i/2⌋·α_link + (N−1)/N · M / BW_dim,    N = ∏ d_i
+
+    Mirror image of ``two_way_torus_reduce_scatter``. M is the per-rank
+    gathered output; ``bw_Bps`` is one dimension's budget, both neighbours.
+    """
+    dims = _dims(dims)
+    N = _prod(dims) if dims else 0
+    if N <= 1:
+        return 0.0
+    _check_inputs(M, alpha_s, bw_Bps)
+    return sum(d // 2 for d in dims) * alpha_s + (N - 1) / N * M / bw_Bps
+
+
+def two_way_torus_all_reduce(
+    M: float, dims: Sequence[int], alpha_s: float, bw_Bps: float
+) -> float:
+    """All-reduce as two-way torus reduce-scatter + two-way torus all-gather —
+    ``06_optical_circuit_switching.md`` §2.2.
+
+        t = 2·Σ⌊d_i/2⌋·α_link + 2(N−1)/N · M / BW_dim,    N = ∏ d_i
+
+    ``torus_all_reduce`` prices the same wiring with each ring sending one
+    way: ``2·Σ(d_i−1)`` steps at half this rate. ``bw_Bps`` is one
+    dimension's budget, both neighbours.
+    """
+    dims = _dims(dims)
+    N = _prod(dims) if dims else 0
+    if N <= 1:
+        return 0.0
+    _check_inputs(M, alpha_s, bw_Bps)
+    return 2 * sum(d // 2 for d in dims) * alpha_s + 2 * (N - 1) / N * M / bw_Bps
 
 
 def direct_exchange_reduce_scatter(
