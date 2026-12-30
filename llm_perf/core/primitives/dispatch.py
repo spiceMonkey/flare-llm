@@ -1008,7 +1008,9 @@ def hop_rate_GBps(chain: List[TierSpec], idx: int, stride: int = 1) -> float:
     """Per-device rate of a point-to-point hop to the device `stride` slots
     away over tier `idx` of `chain` (a pipeline-stage handoff).
 
-    On every packet or torus tier this is the tier's `bw_per_port_GBps`. On a
+    On every packet or torus tier this is the tier's `bw_per_port_GBps` times
+    its contention coefficient `eta_beta` (at most 1/s on a tier with
+    oversubscription s), as for the collectives that cross it. On a
     circuit tier the devices that cross the same pair of blocks share its
     circuits: `stride` of them when a stage is smaller than a block. A stage
     larger than a block sends to two neighbouring distances, and on a ring
@@ -1016,7 +1018,7 @@ def hop_rate_GBps(chain: List[TierSpec], idx: int, stride: int = 1) -> float:
     """
     tier = chain[idx]
     if _routing_class(tier) != "circuit":
-        return tier.bw_per_port_GBps
+        return tier.bw_per_port_GBps * tier.eta_beta
     block = math.prod(max(1, t.ports) for t in chain[:idx])
     W = tier.ports
     q, r = divmod(max(1, stride), block)

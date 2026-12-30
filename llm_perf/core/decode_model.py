@@ -590,7 +590,7 @@ def compute_comm(
         pp_tier_idx = assign_tier_per_axis(partition, framework, system, role="PP")["PP"]
         pp_tier = tier_at(system, "PP", pp_tier_idx)
         bw_Bps = hop_rate_GBps(system.get_tier_chain("PP"), pp_tier_idx, axis_stride(partition, framework, "PP")) * 1e9
-        alpha_s = pp_tier.alpha_us * 1e-6
+        alpha_s = pp_tier.alpha_us * pp_tier.eta_alpha * 1e-6
         t_PP = p2p_hop(msg_PP, alpha_s, bw_Bps)
     else:
         msg_PP = 0.0

@@ -1227,7 +1227,7 @@ Ordered list of (name, cost\_seconds) pairs. Empty for G <= 1 or empty tier list
 
 Per-device rate of a point-to-point hop to the device `stride` slots away over tier `idx` of `chain` (a pipeline-stage handoff).
 
-On every packet or torus tier this is the tier's `bw_per_port_GBps`. On a circuit tier the devices that cross the same pair of blocks share its circuits: `stride` of them when a stage is smaller than a block. A stage larger than a block sends to two neighbouring distances, and on a ring each hop loads every link it passes, the shorter way round.
+On every packet or torus tier this is the tier's `bw_per_port_GBps` times its contention coefficient `eta_beta` (at most 1/s on a tier with oversubscription s), as for the collectives that cross it. On a circuit tier the devices that cross the same pair of blocks share its circuits: `stride` of them when a stage is smaller than a block. A stage larger than a block sends to two neighbouring distances, and on a ring each hop loads every link it passes, the shorter way round.
 
 ---
 

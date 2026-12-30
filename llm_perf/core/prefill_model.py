@@ -305,7 +305,7 @@ def compute_prefill_comm(
         pp_tier_idx = assign_tier_per_axis(partition, fw, system, role="PP")["PP"]
         pp_tier = tier_at(system, "PP", pp_tier_idx)
         pp_bw_GBps = hop_rate_GBps(system.get_tier_chain("PP"), pp_tier_idx, axis_stride(partition, fw, "PP"))
-        t_PP = p2p_hop(msg_PP, pp_tier.alpha_us * 1e-6, pp_bw_GBps * 1e9)
+        t_PP = p2p_hop(msg_PP, pp_tier.alpha_us * pp_tier.eta_alpha * 1e-6, pp_bw_GBps * 1e9)
     else:
         t_PP = 0.0
 
