@@ -1,5 +1,8 @@
 name: Sync from collective-comm
 
+# Mirrors one file, collective_cost.py. The upstream documentation chapters are
+# published by collective-comm itself and are not committed to this repository.
+
 on:
   schedule:
     - cron: '0 6 * * 1'   # Mondays 06:00 UTC
@@ -15,12 +18,10 @@ jobs:
     env:
       UPSTREAM: https://github.com/spiceMonkey/collective-comm.git
       UPSTREAM_BRANCH: main
-      DOC_SUBPATH: documentation/modeling
-      DOC_DEST: documentation/modeling/collectives
       CODE_SRC: code/core/collective_cost.py
       CODE_DEST: llm_perf/core/primitives/collective_cost.py
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
 
       - name: Snapshot upstream
         id: snap
@@ -30,11 +31,7 @@ jobs:
           git clone --depth=1 --branch="$UPSTREAM_BRANCH" "$UPSTREAM" "$TMP"
           SHA=$(git -C "$TMP" rev-parse --short HEAD)
 
-          # 1) Mirror documentation subtree.
-          mkdir -p "$DOC_DEST"
-          rsync -a --delete "$TMP/$DOC_SUBPATH/" "$DOC_DEST/"
-
-          # 2) Mirror collective_cost.py with AUTO-SYNCED banner prepended.
+          # Mirror collective_cost.py with AUTO-SYNCED banner prepended.
           # Banner is re-injected on every sync so the file always carries
           # the DO-NOT-EDIT marker even though the body is upstream-verbatim.
           # NOTE: We use printf rather than a heredoc so every line stays
@@ -66,8 +63,10 @@ jobs:
           echo "sha=$SHA" >> "$GITHUB_OUTPUT"
 
       - name: Open PR if changed
-        uses: peter-evans/create-pull-request@v6
+        uses: peter-evans/create-pull-request@v8
         with:
+          # Nothing but the mirrored file can enter the pull request.
+          add-paths: ${{ env.CODE_DEST }}
           commit-message: "chore: sync from spiceMonkey/collective-comm@${{ steps.snap.outputs.sha }}"
           branch: chore/sync-collectives
           delete-branch: true
@@ -77,9 +76,10 @@ jobs:
             [spiceMonkey/collective-comm](https://github.com/spiceMonkey/collective-comm)
             at commit `${{ steps.snap.outputs.sha }}`:
 
-            - `documentation/modeling/` → `documentation/modeling/collectives/`
             - `code/core/collective_cost.py` → `llm_perf/core/primitives/collective_cost.py`
               (AUTO-SYNCED banner is re-prepended on every run)
 
-            Review the diff, then merge to land the update.
+            Before merging: check that every caller in `llm_perf` still matches the
+            signatures, run the regression checks locally, and regenerate
+            `documentation/api/`.
           labels: documentation,automated
