@@ -1145,7 +1145,7 @@ Walks a fabric chain innermost-first, picking each tier's contribution based on 
 **Bit-identity guarantee.** For a tier chain where every crossed tier is a
 `CrossbarTier`, this function returns *exactly* the same float as the pattern `ring_or_tree(M, G, *span_tiers(tiers, G)[:2])`. The crossbar branch below reproduces that flatten step verbatim — no rounding, no intermediate arithmetic reshuffling.
 
-Genuinely mixed crossbar/torus chains fall back to the crossbar-flatten bound with a `UserWarning` (explicit hybrid compositions are a follow-up).
+A chain that ends in a `CircuitTier` (held optical circuits between blocks) is composed per phase in `_circuit_cost`. Genuinely mixed crossbar/torus chains fall back to the crossbar-flatten bound with a `UserWarning` (explicit hybrid compositions are a follow-up).
 
 ### `cost_collective(tiers: List[TierSpec], op: str, M: float, G: int, algorithm: str='ring', torus_algorithm: str='ring', inc_enabled: bool=True, align_policy: str='prefix', stride: int=1, a2a_fanout: int=1) -> float`
 
@@ -1222,6 +1222,12 @@ INC eligibility (collectives/04\_in\_network\_collectives.md):
 
 Returns:
 Ordered list of (name, cost\_seconds) pairs. Empty for G <= 1 or empty tier list (no work to enumerate). The optimizer picks `min(.., key=cost)`.
+
+### `hop_rate_GBps(chain: List[TierSpec], idx: int, stride: int=1) -> float`
+
+Per-device rate of a point-to-point hop to the device `stride` slots away over tier `idx` of `chain` (a pipeline-stage handoff).
+
+On every packet or torus tier this is the tier's `bw_per_port_GBps`. On a circuit tier the devices that cross the same pair of blocks share its circuits: `stride` of them when a stage is smaller than a block. A stage larger than a block sends to two neighbouring distances, and on a ring each hop loads every link it passes, the shorter way round.
 
 ---
 

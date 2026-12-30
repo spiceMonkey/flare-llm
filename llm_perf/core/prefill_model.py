@@ -24,6 +24,7 @@ from .primitives import (
     linear_flops_per_token,
     aggregate_per_stage,
     cost_collective,
+    hop_rate_GBps,
     p2p_hop,
     assign_tier_per_axis,
     axis_stride,
@@ -303,7 +304,8 @@ def compute_prefill_comm(
         msg_PP = (tokens * H / d_kv) * b
         pp_tier_idx = assign_tier_per_axis(partition, fw, system, role="PP")["PP"]
         pp_tier = tier_at(system, "PP", pp_tier_idx)
-        t_PP = p2p_hop(msg_PP, pp_tier.alpha_us * 1e-6, pp_tier.bw_per_port_GBps * 1e9)
+        pp_bw_GBps = hop_rate_GBps(system.get_tier_chain("PP"), pp_tier_idx, axis_stride(partition, fw, "PP"))
+        t_PP = p2p_hop(msg_PP, pp_tier.alpha_us * 1e-6, pp_bw_GBps * 1e9)
     else:
         t_PP = 0.0
 

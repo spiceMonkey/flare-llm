@@ -12,6 +12,7 @@ from ..specs.system_spec import (
     HostSpec,
     KVTierSpec,
     MemoryTierSpec,
+    CircuitTier,
     MeshTier,
     PathStageSpec,
     SystemSpec,
@@ -293,10 +294,32 @@ def _parse_mesh_tier(prefix: str, name: str, tc: Dict[str, Any]) -> MeshTier:
     )
 
 
+def _parse_circuit_tier(prefix: str, name: str, tc: Dict[str, Any]) -> CircuitTier:
+    for key in ("inc", "inc_alpha_us", "oversubscription"):
+        if key in tc:
+            raise ValueError(f"{prefix}: a circuit tier has no {key!r} (no switch logic, no spine)")
+    validate_positive_int_fields(tc, ["ports", "uplinks_per_block"], prefix=prefix)
+    validate_nonnegative_float_fields(tc, ["alpha_us"], prefix=prefix)
+    validate_positive_float_fields(tc, ["bw_per_port_GBps"], prefix=prefix)
+    uplink = tc.get("uplink_GBps")
+    return CircuitTier(
+        name=name,
+        ports=int(tc["ports"]),
+        uplinks_per_block=int(tc["uplinks_per_block"]),
+        bw_per_port_GBps=float(tc["bw_per_port_GBps"]),
+        alpha_us=float(tc["alpha_us"]),
+        wiring=str(tc.get("wiring", "mesh")),
+        uplink_GBps=None if uplink is None else float(uplink),
+        eta_alpha=_eta_alpha(prefix, tc),
+        eta_beta=_eta_beta(prefix, tc),
+    )
+
+
 _TOPOLOGY_PARSERS = {
     "crossbar": _parse_crossbar_tier,
     "torus": _parse_torus_tier,
     "mesh": _parse_mesh_tier,
+    "circuit": _parse_circuit_tier,
 }
 
 
@@ -314,7 +337,7 @@ def _parse_tier(prefix: str, name: str, tc: Dict[str, Any]) -> TierSpec:
 def _parse_fabric(fabric_name: str, fc: Dict[str, Any]) -> FabricSpec:
     """Parse one fabric entry. Requires a non-empty 'tiers' list.
 
-    Each tier may declare `"topology": "crossbar" | "torus"`; the field
+    Each tier may declare `"topology": "crossbar" | "torus" | "mesh" | "circuit"`; the field
     defaults to `"crossbar"` so existing system JSONs parse unchanged.
     """
     if "tiers" not in fc:

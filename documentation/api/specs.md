@@ -317,6 +317,41 @@ See collectives/02\_topology\_mapping.md §4 (mesh) and the explainer `02_topolo
 
 Reach = prod(dims). For full mesh dims=(N,) so ports=N; for k-D mesh ports = ∏ dim\_i = N (total node count). Exposed for compatibility with span\_tiers and the dispatcher's tier walk.
 
+### class `CircuitTier`
+
+An outer tier of held optical circuits between blocks of devices, in place of a packet spine (collectives/06\_optical\_circuit\_switching.md §2.5).
+
+A block is everything the inner tiers of the chain reach (a rack, a box); its devices sit behind the block's own packet switch and share the block's `uplinks_per_block` uplinks. The circuits are static: they are wired before the job and never changed, so there is no reconfiguration time here and none is assumed. With no inner tier a block is one device and `uplinks_per_block` is its own port count.
+
+`ports` is the number of blocks wired together (so reach and `system_resize` work as for a packet tier). The wiring covers all of them: a group that spans fewer blocks drives only its share of the circuits. To price a fabric that is cut per job, size the system to the job.
+
+`wiring`:
+"mesh" - every block pair holds floor(uplinks / (ports - 1)) circuits;
+           collectives use the direct exchange between blocks.
+"ring" - each block holds floor(uplinks / 2) circuits to each of two
+           neighbours; all-reduce and all-gather run both ways round,
+           all-to-all traffic is relayed by the blocks in between.
+Uplinks left over by the integer division stay dark.
+
+`bw_per_port_GBps` keeps its meaning of every tier: what one device can inject into the tier, one direction (its NIC). `uplink_GBps` is the rate of one uplink; None means the same rate. `alpha_us` is the start-up of a path through the two blocks' own switches, with no spine traversal.
+
+A circuit carries no reduction or multicast, so the tier has no `inc` field. `eta_beta` < 1 lowers the circuits and the NIC together. It can stand for traffic a mesh does not match (a hottest block pair with (1 + s) times the average load is eta\_beta = 1 / (1 + s)) as long as the circuits, not the NICs, set the rate.
+
+**Fields**
+
+| Field | Type | Default | Description |
+|---|---|---|---|
+| `name` | `str` | — | — |
+| `ports` | `int` | — | blocks wired together |
+| `uplinks_per_block` | `int` | — | circuits one block can hold |
+| `bw_per_port_GBps` | `float` | — | per-device injection rate, one direction (GB/s) |
+| `alpha_us` | `float` | — | start-up of a block-to-block path (microseconds) |
+| `wiring` | `str` | `'mesh'` | "mesh" \| "ring" |
+| `uplink_GBps` | `Optional[float]` | `None` | rate of one uplink, one direction; None = bw\_per\_port\_GBps |
+| `topology` | `str` | `'circuit'` | — |
+| `eta_alpha` | `float` | `1.0` | contention α-inflator |
+| `eta_beta` | `float` | `1.0` | BW-deflator on circuits and NIC |
+
 ### class `FabricSpec`
 
 One physical network technology, described as an ordered tier list.

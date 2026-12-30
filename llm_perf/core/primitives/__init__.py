@@ -80,7 +80,7 @@ from .mla_flops import (
     mla_proj_flops_per_layer_per_device,
     mla_score_value_flops_per_layer_per_device,
 )
-from .dispatch import cost_collective, enumerate_options
+from .dispatch import cost_collective, enumerate_options, hop_rate_GBps
 from .partition_layout import (
     DEFAULT_ORDER as NESTED_LAYOUT_ORDER,
     assign_tier_per_axis,
@@ -167,6 +167,7 @@ __all__ = [
     "mla_score_value_flops_per_layer_per_device",
     # dispatcher
     "cost_collective",
+    "hop_rate_GBps",
     "enumerate_options",
     # nested-layout helper
     "NESTED_LAYOUT_ORDER",

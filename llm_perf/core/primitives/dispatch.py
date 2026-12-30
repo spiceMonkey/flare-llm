@@ -15,8 +15,10 @@ pattern `ring_or_tree(M, G, *span_tiers(tiers, G)[:2])`. The crossbar
 branch below reproduces that flatten step verbatim — no rounding, no
 intermediate arithmetic reshuffling.
 
-Genuinely mixed crossbar/torus chains fall back to the crossbar-flatten
-bound with a `UserWarning` (explicit hybrid compositions are a follow-up).
+A chain that ends in a `CircuitTier` (held optical circuits between blocks)
+is composed per phase in `_circuit_cost`. Genuinely mixed crossbar/torus
+chains fall back to the crossbar-flatten bound with a `UserWarning`
+(explicit hybrid compositions are a follow-up).
 """
 
 from __future__ import annotations
@@ -25,9 +27,12 @@ import warnings
 import math
 from typing import List, Optional, Tuple
 
-from ...specs.system_spec import TierSpec, span_tiers
+from ...specs.system_spec import CircuitTier, TierSpec, span_tiers
 from ...utils import GB_TO_BYTES, US_TO_SECONDS
 from .collective_cost import (
+    circuit_bw,
+    direct_exchange_all_gather,
+    direct_exchange_all_reduce,
     inc_a2a,
     inc_all_gather,
     inc_all_reduce,
@@ -41,6 +46,8 @@ from .collective_cost import (
     torus_all_gather,
     torus_all_reduce,
     tree_all_reduce,
+    two_way_ring_all_gather,
+    two_way_ring_all_reduce,
 )
 
 # Accepted `op` values.
@@ -206,6 +213,11 @@ def cost_collective(
             )
         return _torus_cost(op, M, G, crossed, align_policy)
 
+    # Held circuits between blocks: compose per phase, like the hierarchical
+    # crossbar path, with the outer phase on the wiring's own schedule.
+    if "circuit" in classes:
+        return _circuit_cost(op, M, G, crossed, stride, inc_enabled, a2a_fanout)
+
     # Genuinely mixed crossbar/torus (or mesh-mixed): fall back to crossbar-
     # flatten so the interface stays live and numerically bounded; emit a
     # warning so callers notice. Explicit hybrid compositions are a follow-up.
@@ -305,6 +317,12 @@ def enumerate_options(
         name = "p2p" if op == "p2p" else "torus-dim-ring"
         return [(name, cost)]
 
+    # Circuits between blocks: the wiring fixes the outer schedule, so there is
+    # one option; it already uses in-network inner phases where they are cheaper.
+    if "circuit" in classes:
+        cost = _circuit_cost(op, M, G, crossed, stride, inc_enabled, 1)
+        return [("p2p" if op == "p2p" else "ring", cost)]
+
     # Pure crossbar (or mixed — falls into crossbar-flatten path with a warn at
     # cost_collective time; here we silently mirror the dispatcher's behavior).
     options: List[Tuple[str, float]] = []
@@ -403,6 +421,7 @@ def _routing_class(tier: TierSpec) -> str:
                      (cost = single hop, full bisection).
     "torus"       — dim-decomposed: TorusTier OR k-D mesh
                      (cost = open-line bucket brigade; A2A bisection-bound).
+    "circuit"     — CircuitTier: held circuits between blocks of devices.
     """
     topo = getattr(tier, "topology", "crossbar")
     if topo == "crossbar":
@@ -412,6 +431,8 @@ def _routing_class(tier: TierSpec) -> str:
     if topo == "mesh":
         # Full mesh routes through crossbar primitives; k-D mesh through torus.
         return "crossbar" if getattr(tier, "full", False) else "torus"
+    if topo == "circuit":
+        return "circuit"
     raise ValueError(f"unknown tier topology: {topo!r}")
 
 
@@ -963,6 +984,172 @@ def _inc_crossbar_cost(
         # + combine) at the per-layer accumulator level.
         return inc_a2a(M, G, alpha_s, bw_Bps)
     raise AssertionError(f"INC path reached with unsupported op={op!r}")
+
+
+# ────────────────────────────────────────────────────────────
+# Circuit path — held optical circuits between blocks
+# (collectives/06_optical_circuit_switching.md §2.5)
+# ────────────────────────────────────────────────────────────
+
+def _circuit_link_Bps(tier: CircuitTier) -> float:
+    """Rate of all the circuits between two wired blocks, one direction."""
+    others = max(1, tier.ports - 1)
+    wired = others if tier.wiring == "mesh" else min(2, others)
+    if wired > tier.uplinks_per_block:
+        raise ValueError(
+            f"circuit tier {tier.name!r}: a {tier.wiring} of {tier.ports} blocks needs {wired} "
+            f"uplinks per block, got {tier.uplinks_per_block}"
+        )
+    uplink_GBps = tier.bw_per_port_GBps if tier.uplink_GBps is None else tier.uplink_GBps
+    return circuit_bw(tier.uplinks_per_block, uplink_GBps * tier.eta_beta * GB_TO_BYTES, wired)
+
+
+def hop_rate_GBps(chain: List[TierSpec], idx: int, stride: int = 1) -> float:
+    """Per-device rate of a point-to-point hop to the device `stride` slots
+    away over tier `idx` of `chain` (a pipeline-stage handoff).
+
+    On every packet or torus tier this is the tier's `bw_per_port_GBps`. On a
+    circuit tier the devices that cross the same pair of blocks share its
+    circuits: `stride` of them when a stage is smaller than a block. A stage
+    larger than a block sends to two neighbouring distances, and on a ring
+    each hop loads every link it passes, the shorter way round.
+    """
+    tier = chain[idx]
+    if _routing_class(tier) != "circuit":
+        return tier.bw_per_port_GBps
+    block = math.prod(max(1, t.ports) for t in chain[:idx])
+    W = tier.ports
+    q, r = divmod(max(1, stride), block)
+    flows = [(n, d) for n, d in ((block - r, q), (r, q + 1)) if n and d]   # (devices per block, blocks away)
+    if tier.wiring == "mesh" or W <= 3:
+        load = max(n for n, _ in flows)
+    else:
+        forward = backward = 0.0
+        for n, d in flows:
+            d = min(d, W - 1)
+            if 2 * d == W:
+                forward += n * d / 2
+                backward += n * d / 2
+            elif 2 * d < W:
+                forward += n * d
+            else:
+                backward += n * (W - d)
+        load = max(forward, backward)
+    return min(_circuit_link_Bps(tier) / load / GB_TO_BYTES, tier.bw_per_port_GBps * tier.eta_beta)
+
+
+def _circuit_cost(
+    op: str,
+    M: float,
+    G: int,
+    crossed: List[TierSpec],
+    stride: int,
+    inc_enabled: bool,
+    a2a_fanout: int,
+) -> float:
+    """Cost of `op` on a chain whose outermost crossed tier is a `CircuitTier`.
+
+    The composition is the one of a packet spine (`_hierarchical_crossbar_cost`,
+    `_hierarchical_a2a_cost`): inner reduce-scatter, outer all-reduce on the
+    reduced payload, inner all-gather; for the all-to-all, each destination
+    class pays its own path. Only the outer phase differs
+    (collectives/06_optical_circuit_switching.md §2.2, §2.3, §2.5):
+
+      mesh  direct exchange between the R blocks of the group, each pair at
+            1 / (R - 1) of the device's outer rate;
+      ring  both ways round when the group covers the whole ring; one way
+            along the open line when it covers part of it; all-to-all bytes
+            are relayed by the blocks in between. A group whose ranks sit
+            several blocks apart (`stride` above the block size) shares every
+            link with the groups interleaved with it.
+
+    All devices of a block are taken as sending at once, as they do when
+    every group in the block runs the same collective. The all-to-all
+    start-ups are counted exactly as on a packet spine (one per peer, or per
+    round of `a2a_fanout` peers), so the two fabrics differ only in bandwidth
+    and in the α of the path; a ring adds one α per block a chunk is relayed
+    through. As on the packet spine, a group that does not fill its last
+    block is priced as if its remote traffic were even over the other blocks;
+    the busiest block pair then carries more than that. Inner phases run
+    in-network where the inner tier can and that is cheaper.
+    """
+    tier, inner = crossed[-1], crossed[:-1]
+    if len(inner) > 1 or any(_routing_class(t) != "crossbar" for t in inner):
+        raise NotImplementedError(
+            "a circuit tier is modelled as the outermost tier over at most one crossbar tier; got "
+            f"{[t.topology for t in crossed]}"
+        )
+    block = max(1, inner[0].ports) if inner else 1
+    alpha_out = tier.alpha_us * tier.eta_alpha * US_TO_SECONDS
+    if op == "p2p":
+        return p2p_hop(M, alpha_out, hop_rate_GBps(crossed, len(crossed) - 1, stride) * GB_TO_BYTES)
+
+    g = max(1, min(G, block // stride))               # ranks of the group in one block
+    spacing = max(1, math.ceil(stride / block))       # blocks from one member block to the next
+    R = min(G, tier.ports, math.ceil(G * stride / (block * spacing)))    # blocks the group occupies
+    closed = tier.ports > 2 and R * spacing >= tier.ports                # a ring the group goes all the way round
+    nic = tier.bw_per_port_GBps * tier.eta_beta * GB_TO_BYTES
+    link = _circuit_link_Bps(tier) / block            # one device's share of a block pair's circuits
+    if tier.wiring == "ring":
+        link /= spacing
+        alpha_step = alpha_out * spacing
+
+    if op == "moe_a2a":
+        def rounds(n: int) -> int:
+            if n <= 0:
+                return 0
+            return 1 if a2a_fanout <= 0 else -(-n // a2a_fanout)
+
+        chunk = M / G
+        t_in = 0.0
+        if g > 1:
+            bw_in = inner[0].bw_per_port_GBps * inner[0].eta_beta * GB_TO_BYTES
+            starts = rounds(g - 1) * inner[0].alpha_us * inner[0].eta_alpha
+            if inc_enabled and _is_hw_a2a(inner[0]):
+                starts = min(starts, 2 * _inc_alpha_us([inner[0]]))
+            t_in = starts * US_TO_SECONDS + (g - 1) * chunk / bw_in
+        t_out = rounds(G - g) * alpha_out
+        if tier.wiring == "mesh":
+            return t_in + t_out + (G - g) * chunk / min(nic, (R - 1) * link)
+        # Relay round the blocks: the busiest link carries the traffic across
+        # the middle cut, ⌊R/2⌋·⌈R/2⌉ / R of M on an open line and half of it
+        # per direction on a closed ring (R/4 and R/8 for even R). A device's
+        # own NIC only carries what it sends.
+        cut = (R // 2) * (R - R // 2) / R
+        links_crossed = (R // 2 if closed else R - 1) * spacing
+        return (t_in + t_out + (links_crossed - 1) * alpha_out
+                + max((cut / 2 if closed else cut) * M / link, (G - g) * chunk / nic))
+
+    # All-reduce and all-gather. The group's ranks are spread evenly over its
+    # blocks, as on a packet spine.
+    g = max(1, math.ceil(G / R))
+    M_out = M / g
+    if tier.wiring == "mesh":
+        outer = direct_exchange_all_reduce if op == "all_reduce" else direct_exchange_all_gather
+        t_out = outer(M_out, R, alpha_out, min(nic, (R - 1) * link) / (R - 1))
+    elif closed:
+        outer = two_way_ring_all_reduce if op == "all_reduce" else two_way_ring_all_gather
+        t_out = outer(M_out, R, alpha_step, min(nic, 2 * link))
+    else:
+        outer = ring_all_reduce if op == "all_reduce" else ring_all_gather
+        t_out = outer(M_out, R, alpha_step, min(nic, link))
+    if g <= 1:
+        return t_out
+
+    sw = inner[0]
+    bw_in = sw.bw_per_port_GBps * sw.eta_beta * GB_TO_BYTES
+    alpha_in = sw.alpha_us * sw.eta_alpha * US_TO_SECONDS
+    t_ag = ring_all_gather(M, g, alpha_in, bw_in)
+    t_rs = ring_reduce_scatter(M, g, alpha_in, bw_in)
+    if inc_enabled and _is_inc(sw):
+        alpha_sw = _inc_alpha_us([sw]) * US_TO_SECONDS
+        t_ag = min(t_ag, inc_all_gather(M, g, alpha_sw, bw_in))
+        t_rs = min(t_rs, inc_reduce_scatter(M, g, alpha_sw, bw_in))
+    if op == "all_gather":
+        return t_out + t_ag
+    if op == "all_reduce":
+        return t_rs + t_out + t_ag
+    raise AssertionError(f"unreachable op={op!r}")  # caller validated
 
 
 # ────────────────────────────────────────────────────────────
