@@ -789,6 +789,25 @@ def _hierarchical_crossbar_cost(
     )
 
 
+def _even_spread(G: int, islands: int) -> List[int]:
+    """Ranks of a group of `G` in each of `islands` islands, spread evenly."""
+    return [G // islands + (i < G % islands) for i in range(islands)]
+
+
+def _near_ranks(G: int, G_inner: int) -> List[int]:
+    """The numbers of group members (itself included) a rank can find in its
+    own island, for a group of `G` on islands that hold up to `G_inner` of it.
+
+    The placement is the one `_hierarchical_crossbar_cost` prices the
+    all-reduce with: evenly over the fewest islands that hold the group. When
+    those islands are not full, a rank has fewer than `G_inner` near peers and
+    sends more over the outer tier. The two values (they differ by one when G
+    does not divide evenly) are both priced and the slower rank sets the time.
+    """
+    G_inner = max(1, min(G_inner, G))
+    return sorted(set(_even_spread(G, math.ceil(G / G_inner))))
+
+
 def _a2a_fanout_cost(
     tiers: List[TierSpec],
     M: float,
@@ -822,17 +841,21 @@ def _a2a_fanout_cost(
             return 0.0
         return rounds(G - 1) * alpha_us * US_TO_SECONDS + (G - 1) / G * M / bw_Bps
     inner, outer = crossed[0], crossed[1:]
-    G_inner = max(1, min(G_pod, G))
+    near = _near_ranks(G, G_pod)
     alpha_in = inner.alpha_us * inner.eta_alpha * US_TO_SECONDS
     bw_in = inner.bw_per_port_GBps * inner.eta_beta * GB_TO_BYTES
     alpha_out = sum(t.alpha_us * t.eta_alpha for t in outer) * US_TO_SECONDS
     bw_out = min(t.bw_per_port_GBps * t.eta_beta for t in outer) * GB_TO_BYTES
-    n_in, n_out = max(0, G_inner - 1), max(0, G - G_inner)
-    if bw_in <= 0 or (n_out > 0 and bw_out <= 0):
+    if bw_in <= 0 or (near[0] < G and bw_out <= 0):
         return 0.0
     chunk = M / G
-    return (rounds(n_in) * alpha_in + n_in * chunk / bw_in
-            + rounds(n_out) * alpha_out + (n_out * chunk / bw_out if n_out else 0.0))
+
+    def rank_time(n_near: int) -> float:
+        n_in, n_out = n_near - 1, G - n_near
+        return (rounds(n_in) * alpha_in + n_in * chunk / bw_in
+                + rounds(n_out) * alpha_out + (n_out * chunk / bw_out if n_out else 0.0))
+
+    return max(rank_time(n) for n in near)
 
 
 def _hierarchical_a2a_cost(
@@ -854,7 +877,10 @@ def _hierarchical_a2a_cost(
         t = (G_inner − 1) · (α_inner + (M/G)/BW_inner)
           + (G − G_inner) · (α_outer + (M/G)/BW_outer)
 
-    Pod boundary = first crossed tier's reach (G_inner). Same-leaf and cross-
+    G_inner is the number of the group's ranks in one pod: the pod's capacity
+    when the group fills its pods, fewer when it does not (`_near_ranks`).
+
+    Pod boundary = first crossed tier's reach. Same-leaf and cross-
     leaf cross-pod destinations are collapsed into a single "outer" class —
     explicit pod_size override is a future enhancement when 3-tier hierarchies
     (intra-pod / same-leaf / cross-leaf) need to be modeled. Returns the cost
@@ -879,7 +905,7 @@ def _hierarchical_a2a_cost(
     # passes the strided value (`cost_collective`'s `G_pod`).
     if G_inner is None:
         G_inner = max(1, inner_tier.ports)
-    G_inner = max(1, min(G_inner, G))
+    near = _near_ranks(G, G_inner)
 
     alpha_inner_s = (
         inner_tier.alpha_us * inner_tier.eta_alpha * US_TO_SECONDS
@@ -895,29 +921,32 @@ def _hierarchical_a2a_cost(
     bw_outer_Bps = bw_outer_GBps * GB_TO_BYTES
 
     chunk = M / G if G > 0 else 0.0  # one-way per-destination payload
-    n_intra = max(0, G_inner - 1)    # destinations inside the pod
-    n_outer = max(0, G - G_inner)    # destinations outside the pod
-
-    if bw_inner_Bps <= 0 or (n_outer > 0 and bw_outer_Bps <= 0):
+    if bw_inner_Bps <= 0 or (near[0] < G and bw_outer_Bps <= 0):
         return 0.0
 
-    if inc_inner and n_intra > 0:
-        t_intra = (
-            2 * _inc_alpha_us([inner_tier]) * US_TO_SECONDS
-            + n_intra * chunk / bw_inner_Bps
-        )
-    else:
-        t_intra = n_intra * (alpha_inner_s + chunk / bw_inner_Bps)
-    if n_outer <= 0:
-        t_outer = 0.0
-    elif inc_outer:
-        t_outer = (
-            2 * _inc_alpha_us(outer_tiers) * US_TO_SECONDS
-            + n_outer * chunk / bw_outer_Bps
-        )
-    else:
-        t_outer = n_outer * (alpha_outer_s + chunk / bw_outer_Bps)
-    return t_intra + t_outer  # single-direction A2A; caller scales by n_EP=2
+    def rank_time(n_near: int) -> float:
+        n_intra = n_near - 1         # destinations inside the pod
+        n_outer = G - n_near         # destinations outside the pod
+        if inc_inner and n_intra > 0:
+            t_intra = (
+                2 * _inc_alpha_us([inner_tier]) * US_TO_SECONDS
+                + n_intra * chunk / bw_inner_Bps
+            )
+        else:
+            t_intra = n_intra * (alpha_inner_s + chunk / bw_inner_Bps)
+        if n_outer <= 0:
+            t_outer = 0.0
+        elif inc_outer:
+            t_outer = (
+                2 * _inc_alpha_us(outer_tiers) * US_TO_SECONDS
+                + n_outer * chunk / bw_outer_Bps
+            )
+        else:
+            t_outer = n_outer * (alpha_outer_s + chunk / bw_outer_Bps)
+        return t_intra + t_outer
+
+    # Single-direction A2A; caller scales by n_EP=2.
+    return max(rank_time(n) for n in near)
 
 
 # ────────────────────────────────────────────────────────────
@@ -1040,6 +1069,25 @@ def hop_rate_GBps(chain: List[TierSpec], idx: int, stride: int = 1) -> float:
     return min(_circuit_link_Bps(tier) / load / GB_TO_BYTES, tier.bw_per_port_GBps * tier.eta_beta)
 
 
+def _ring_peak_load(ranks: List[float], closed: bool) -> float:
+    """Chunks on the busiest directed link when blocks holding `ranks` ranks
+    exchange one chunk per pair of ranks: the shorter way round a closed ring
+    (both ways, half each, at equal length), or along an open line. The two
+    directions carry the same load, so one is counted. With every block full
+    this is the middle cut: R/4 of the payload on a line, R/8 on a ring.
+    """
+    R = len(ranks)
+    load = [0.0] * R                                  # link i joins blocks i and i + 1
+    for a in range(R):
+        for hops in range(1, R // 2 + 1 if closed else R - a):
+            pair = ranks[a] * ranks[(a + hops) % R]
+            if closed and 2 * hops == R:
+                pair /= 2
+            for i in range(a, a + hops):
+                load[i % R] += pair
+    return max(load)
+
+
 def _circuit_cost(
     op: str,
     M: float,
@@ -1070,10 +1118,10 @@ def _circuit_cost(
     start-ups are counted exactly as on a packet spine (one per peer, or per
     round of `a2a_fanout` peers), so the two fabrics differ only in bandwidth
     and in the α of the path; a ring adds one α per block a chunk is relayed
-    through. As on the packet spine, a group that does not fill its last
-    block is priced as if its remote traffic were even over the other blocks;
-    the busiest block pair then carries more than that. Inner phases run
-    in-network where the inner tier can and that is cheaper.
+    through. As on the packet spine, a group is spread evenly over the
+    fewest blocks that hold it, and its slowest rank and busiest circuits set
+    the time. Inner phases run in-network where the inner tier can and that
+    is cheaper.
     """
     tier, inner = crossed[-1], crossed[:-1]
     if len(inner) > 1 or any(_routing_class(t) != "crossbar" for t in inner):
@@ -1087,8 +1135,9 @@ def _circuit_cost(
         return p2p_hop(M, alpha_out, hop_rate_GBps(crossed, len(crossed) - 1, stride) * GB_TO_BYTES)
 
     g = max(1, min(G, block // stride))               # ranks of the group in one block
-    spacing = max(1, math.ceil(stride / block))       # blocks from one member block to the next
-    R = min(G, tier.ports, math.ceil(G * stride / (block * spacing)))    # blocks the group occupies
+    spacing = max(1, stride / block)                  # blocks from one member block to the next
+    fits = max(1, block // stride)                    # ranks a block has room for
+    R = min(tier.ports, math.ceil(G / fits))          # blocks the group occupies
     closed = tier.ports > 2 and R * spacing >= tier.ports                # a ring the group goes all the way round
     nic = tier.bw_per_port_GBps * tier.eta_beta * GB_TO_BYTES
     link = _circuit_link_Bps(tier) / block            # one device's share of a block pair's circuits
@@ -1103,24 +1152,29 @@ def _circuit_cost(
             return 1 if a2a_fanout <= 0 else -(-n // a2a_fanout)
 
         chunk = M / G
-        t_in = 0.0
-        if g > 1:
-            bw_in = inner[0].bw_per_port_GBps * inner[0].eta_beta * GB_TO_BYTES
-            starts = rounds(g - 1) * inner[0].alpha_us * inner[0].eta_alpha
-            if inc_enabled and _is_hw_a2a(inner[0]):
-                starts = min(starts, 2 * _inc_alpha_us([inner[0]]))
-            t_in = starts * US_TO_SECONDS + (g - 1) * chunk / bw_in
-        t_out = rounds(G - g) * alpha_out
+        ranks = _even_spread(G, R)                    # of this group, per block
+        if G > R * fits:                              # groups straddle blocks: their loads average out
+            ranks = [G / R] * R
         if tier.wiring == "mesh":
-            return t_in + t_out + (G - g) * chunk / min(nic, (R - 1) * link)
-        # Relay round the blocks: the busiest link carries the traffic across
-        # the middle cut, ⌊R/2⌋·⌈R/2⌉ / R of M on an open line and half of it
-        # per direction on a closed ring (R/4 and R/8 for even R). A device's
+            t_relay, peak = 0.0, ranks[0] * ranks[1]
+        else:
+            t_relay = max(0, (R // 2 if closed else R - 1) * spacing - 1) * alpha_out
+            peak = _ring_peak_load(ranks, closed)
+        # The groups interleaved with this one share the circuits; a device's
         # own NIC only carries what it sends.
-        cut = (R // 2) * (R - R // 2) / R
-        links_crossed = (R // 2 if closed else R - 1) * spacing
-        return (t_in + t_out + (links_crossed - 1) * alpha_out
-                + max((cut / 2 if closed else cut) * M / link, (G - g) * chunk / nic))
+        t_circuits = peak * min(stride, block) * chunk / (link * block)
+
+        def rank_time(n_near: int) -> float:
+            t_in = 0.0
+            if n_near > 1 and inner:
+                bw_in = inner[0].bw_per_port_GBps * inner[0].eta_beta * GB_TO_BYTES
+                starts = rounds(n_near - 1) * inner[0].alpha_us * inner[0].eta_alpha
+                if inc_enabled and _is_hw_a2a(inner[0]):
+                    starts = min(starts, 2 * _inc_alpha_us([inner[0]]))
+                t_in = starts * US_TO_SECONDS + (n_near - 1) * chunk / bw_in
+            return t_in + rounds(G - n_near) * alpha_out + max(t_circuits, (G - n_near) * chunk / nic)
+
+        return t_relay + max(rank_time(n) for n in sorted(set(_even_spread(G, R))))
 
     # All-reduce and all-gather. The group's ranks are spread evenly over its
     # blocks, as on a packet spine.
